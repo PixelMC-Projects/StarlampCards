@@ -82,15 +82,15 @@ tasks.named('processResources', ProcessResources).configure {
     filesMatching('META-INF/mods.toml') { expand props }
 }
 tasks.named('jar', Jar).configure {
-    archiveClassifier = 'thin-dev'
+    archiveClassifier = 'slim'
     manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version)
 }
 tasks.named('jarJar', Jar).configure {
-    archiveClassifier = ''
+    archiveClassifier = 'standalone'
     manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version)
 }
 reobf { jarJar {} }
-tasks.named('build') { dependsOn 'reobfJarJar' }
+tasks.named('build') { dependsOn 'reobfJar', 'reobfJarJar' }
 
 tasks.register('nativeStarlampUiChecks', JavaExec) {
     dependsOn 'renderChecksClasses'

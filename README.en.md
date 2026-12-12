@@ -72,14 +72,17 @@ Craft the **Starlamp Card Table (`starlampcards:starlamp_card_table`)** in a cra
 
 ## Requirements & Building
 
-- **Runtime**: Minecraft `1.20.1` + Forge `47.3.0+` (install on both client & server; Skija is bundled via Jar-in-Jar, **zero external mod dependencies**).
+- **Runtime**: Minecraft `1.20.1` + Forge `47.3.0+` (install on both client & server).
+- **Release Editions** (see [Releases](https://github.com/PixelMC-Projects/StarlampCards/releases)):
+  - **Standalone (`-standalone.jar`, ~`10.8 MB`)**: Bundles the Skija `0.143.18` rendering runtime via Forge Jar-in-Jar — **zero external mod dependencies**, works out of the box without PixelMC-Hub.
+  - **Slim (`-slim.jar`, ~`300 KB`)**: Omits Skija and shares the Skija `0.143.18` runtime already bundled by **PixelMC-Hub** — ideal for modpacks that already include PixelMC-Hub, saving ~10.5 MB of duplicate download size.
 - **Build**: Requires **JDK 17**.
 
 ```bash
 ./gradlew clean logicChecks nativeStarlampUiChecks build
 ```
 
-The standalone JAR is written to `build/libs/starlamp-cards-forge-1.20.1-<version>.jar`.
+Building outputs both `starlamp-cards-forge-1.20.1-<version>-standalone.jar` and `starlamp-cards-forge-1.20.1-<version>-slim.jar` in `build/libs/`.
 
 ## Documentation
 

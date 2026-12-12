@@ -81,14 +81,17 @@
 
 ## 支持版本与构建
 
-- **运行环境**：Minecraft `1.20.1` + Forge `47.3.0+`（客户端与服务端均需安装，内置 Skija Jar-in-Jar，**无需额外前置模组**）
+- **运行环境**：Minecraft `1.20.1` + Forge `47.3.0+`（客户端与服务端均需安装）
+- **发行版本选择**（见 [Releases](https://github.com/PixelMC-Projects/StarlampCards/releases)）：
+  - **独立完整版（`-standalone.jar`，约 `10.8 MB`）**：内置 Skija `0.143.18` 渲染运行时（Jar-in-Jar），**无需安装 PixelMC-Hub 或任何前置模组**，单装即可运行。
+  - **精简共享版（`-slim.jar`，约 `300 KB`）**：不含 Skija 运行时，直接复用 **PixelMC-Hub** 提供的 Skija `0.143.18` 渲染环境，适合已安装 PixelMC-Hub 的服务器整合包，避免重复同步体积。
 - **本地构建**：需要 **JDK 17**
 
 ```bash
 ./gradlew clean logicChecks nativeStarlampUiChecks build
 ```
 
-构建产物位于 `build/libs/starlamp-cards-forge-1.20.1-<version>.jar`。
+构建后会在 `build/libs/` 同时产出 `starlamp-cards-forge-1.20.1-<version>-standalone.jar` 与 `starlamp-cards-forge-1.20.1-<version>-slim.jar`。
 
 ## 进阶说明
 
