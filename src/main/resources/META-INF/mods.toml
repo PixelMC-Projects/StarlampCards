@@ -1,14 +1,17 @@
 modLoader="javafml"
 loaderVersion="[47,)"
 license="${mod_license}"
+issueTrackerURL="https://github.com/PixelMC-Projects/StarlampCards/issues"
 
 [[mods]]
 modId="starlampcards"
 version="${mod_version}"
-displayName="星灯纸牌 (Starlamp Cards)"
-description='''
-PixelMC 独立休闲联机桌游模组：围坐冬驿星灯牌桌，2-4人开局（支持AI补位与气泡互动）。
-'''
+displayName="Starlamp Cards · 星灯纸牌"
+logoFile="logo.png"
+logoBlur=false
+displayURL="https://github.com/PixelMC-Projects/StarlampCards"
+authors="zcpu, PixelMC"
+description='''Standalone Minecraft 1.20.1 Forge tabletop social card game mod — gather around the 3x3 Winter Station card table with 2-4 players or AI companions, GPU frosted-glass UI, tactile card drag-to-play, and bespoke tabletop audio.'''
 
 [[dependencies.starlampcards]]
     modId="forge"
