@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "DLD",
+    "OWO",
+    "SOS"
+  ],
+  "key": {
+    "D": {
+      "item": "minecraft:diamond"
+    },
+    "L": {
+      "item": "minecraft:lantern"
+    },
+    "O": {
+      "item": "minecraft:oak_planks"
+    },
+    "W": {
+      "item": "minecraft:light_blue_wool"
+    },
+    "S": {
+      "item": "minecraft:spruce_planks"
+    }
+  },
+  "result": {
+    "item": "starlampcards:starlamp_card_table",
+    "count": 1
+  }
+}

@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="${mod_license}"
+
+[[mods]]
+modId="starlampcards"
+version="${mod_version}"
+displayName="星灯纸牌 (Starlamp Cards)"
+description='''
+PixelMC 独立休闲联机桌游模组：围坐冬驿星灯牌桌，2-4人开局（支持AI补位与气泡互动）。
+'''
+
+[[dependencies.starlampcards]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47.3.0,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.starlampcards]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.21)"
+    ordering="NONE"
+    side="BOTH"

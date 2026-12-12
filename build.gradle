@@ -1,0 +1,108 @@
+buildscript {
+    repositories {
+        maven { url = 'https://maven.aliyun.com/repository/public' }
+        maven { url = 'https://maven.minecraftforge.net/' }
+        maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }
+        mavenCentral()
+    }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.54' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+
+version = mod_version
+group = 'cn.pixelmc.starlampcards'
+base { archivesName = 'starlamp-cards-forge-1.20.1' }
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+    copyIdeResources = true
+    runs {
+        configureEach {
+            workingDirectory project.file(project.findProperty('runDir') ?: 'run')
+            property 'forge.logging.console.level', 'info'
+            mods { starlampcards { source sourceSets.main } }
+        }
+        client {
+            args '--username', (project.findProperty('mcUser') ?: 'StarlampTester'), '--width', '1440', '--height', '900'
+        }
+        server { args '--nogui' }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.aliyun.com/repository/public' }
+    maven { url = 'https://bmclapi2.bangbang93.com/maven' }
+}
+repositories.configureEach { repo ->
+    if (repo instanceof MavenArtifactRepository) {
+        def host = repo.url.host
+        if (host == 'maven.minecraftforge.net' || host == 'libraries.minecraft.net') {
+            repo.url = 'https://bmclapi2.bangbang93.com/maven'
+        }
+        if (host == 'repo.maven.apache.org' || host == 'repo1.maven.org') {
+            repo.url = 'https://maven.aliyun.com/repository/public'
+        }
+    }
+}
+
+def skijaVersion = '0.143.18'
+jarJar.enable()
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.3.33'
+    minecraftLibrary "io.github.humbleui:skija-shared:${skijaVersion}"
+    minecraftLibrary "io.github.humbleui:skija-windows-x64:${skijaVersion}"
+
+    jarJar("io.github.humbleui:skija-shared:${skijaVersion}") {
+        transitive = false
+        jarJar.ranged(it, '[0.143.18,0.143.19)')
+    }
+    jarJar('io.github.humbleui:types:0.2.0') {
+        transitive = false
+        jarJar.ranged(it, '[0.2.0,0.2.1)')
+    }
+    jarJar("io.github.humbleui:skija-windows-x64:${skijaVersion}") {
+        transitive = false
+        jarJar.ranged(it, '[0.143.18,0.143.19)')
+    }
+}
+
+sourceSets {
+    renderChecks {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += output + sourceSets.main.output + sourceSets.main.compileClasspath
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.named('processResources', ProcessResources).configure {
+    def props = [mod_version: mod_version, mod_license: mod_license]
+    inputs.properties props
+    filesMatching('META-INF/mods.toml') { expand props }
+}
+tasks.named('jar', Jar).configure {
+    archiveClassifier = 'thin-dev'
+    manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version)
+}
+tasks.named('jarJar', Jar).configure {
+    archiveClassifier = ''
+    manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version)
+}
+reobf { jarJar {} }
+tasks.named('build') { dependsOn 'reobfJarJar' }
+
+tasks.register('nativeStarlampUiChecks', JavaExec) {
+    dependsOn 'renderChecksClasses'
+    classpath = sourceSets.renderChecks.runtimeClasspath
+    mainClass = 'cn.pixelmc.starlampcards.client.ui.NativeStarlampUiChecks'
+    args project.findProperty('starlampOutput') ?: 'build/starlamp-ui-previews'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }
+}
+
+tasks.register('logicChecks', JavaExec) {
+    dependsOn 'renderChecksClasses'
+    classpath = sourceSets.renderChecks.runtimeClasspath
+    mainClass = 'cn.pixelmc.starlampcards.game.StarlampEngineTests'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }
+}

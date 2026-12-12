@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "starlampcards:block/starlamp_card_table"
+    }
+  }
+}

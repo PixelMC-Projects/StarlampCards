@@ -1,0 +1,95 @@
+{
+  "ui.click": {
+    "subtitle": "subtitles.starlampcards.ui_click",
+    "sounds": [
+      { "name": "starlampcards:ui_click", "volume": 0.65 }
+    ]
+  },
+  "card.pickup": {
+    "subtitle": "subtitles.starlampcards.card_pickup",
+    "sounds": [
+      { "name": "starlampcards:card_pickup", "volume": 0.7 }
+    ]
+  },
+  "card.throw": {
+    "subtitle": "subtitles.starlampcards.card_throw",
+    "sounds": [
+      { "name": "starlampcards:card_throw", "volume": 0.78 }
+    ]
+  },
+  "card.reject": {
+    "subtitle": "subtitles.starlampcards.card_reject",
+    "sounds": [
+      { "name": "starlampcards:card_reject", "volume": 0.72 }
+    ]
+  },
+  "card.play": {
+    "subtitle": "subtitles.starlampcards.card_play",
+    "sounds": [
+      { "name": "starlampcards:card_play_1", "volume": 0.85 },
+      { "name": "starlampcards:card_play_2", "volume": 0.85 },
+      { "name": "starlampcards:card_play_3", "volume": 0.85 }
+    ]
+  },
+  "card.draw": {
+    "subtitle": "subtitles.starlampcards.card_draw",
+    "sounds": [
+      { "name": "starlampcards:card_draw_1", "volume": 0.78 },
+      { "name": "starlampcards:card_draw_2", "volume": 0.78 }
+    ]
+  },
+  "color.pick": {
+    "subtitle": "subtitles.starlampcards.color_pick",
+    "sounds": [
+      { "name": "starlampcards:color_pick", "volume": 0.78 }
+    ]
+  },
+  "wheel.start": {
+    "subtitle": "subtitles.starlampcards.wheel_start",
+    "sounds": [
+      { "name": "starlampcards:wheel_start", "volume": 0.76 }
+    ]
+  },
+  "wheel.tick": {
+    "subtitle": "subtitles.starlampcards.wheel_tick",
+    "sounds": [
+      { "name": "starlampcards:wheel_tick", "volume": 0.55 }
+    ]
+  },
+  "wheel.stop": {
+    "subtitle": "subtitles.starlampcards.wheel_stop",
+    "sounds": [
+      { "name": "starlampcards:wheel_stop", "volume": 0.8 }
+    ]
+  },
+  "startide.safe": {
+    "subtitle": "subtitles.starlampcards.startide_safe",
+    "sounds": [
+      { "name": "starlampcards:startide_safe", "volume": 0.78 }
+    ]
+  },
+  "startide.hit": {
+    "subtitle": "subtitles.starlampcards.startide_hit",
+    "sounds": [
+      { "name": "starlampcards:startide_hit", "volume": 0.82 }
+    ]
+  },
+  "bubble.pop": {
+    "subtitle": "subtitles.starlampcards.bubble_pop",
+    "sounds": [
+      { "name": "starlampcards:bubble_pop", "volume": 0.68 }
+    ]
+  },
+  "turn.yours": {
+    "subtitle": "subtitles.starlampcards.turn_yours",
+    "sounds": [
+      { "name": "starlampcards:turn_yours", "volume": 0.72 }
+    ]
+  },
+  "match.win": {
+    "subtitle": "subtitles.starlampcards.match_win",
+    "sounds": [
+      { "name": "starlampcards:match_win", "volume": 0.82 }
+    ]
+  }
+}
