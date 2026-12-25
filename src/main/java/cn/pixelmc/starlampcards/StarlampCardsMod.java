@@ -25,6 +25,8 @@ public final class StarlampCardsMod {
     public StarlampCardsMod() {
         IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
         StarlampRegistry.register(modBus);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+                cn.pixelmc.starlampcards.stats.StarlampManagerBridge::tick);
         modBus.addListener(this::onCommonSetup);
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> StarlampClientSetup.register(modBus));
     }

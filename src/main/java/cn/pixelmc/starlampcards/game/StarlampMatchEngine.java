@@ -7,8 +7,10 @@ import cn.pixelmc.starlampcards.game.StarlampCard.CardKind;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 
 import javax.annotation.Nullable;
@@ -142,6 +144,21 @@ public final class StarlampMatchEngine {
             int remainingCards,
             String note) {}
 
+    /**
+     * Authoritative match completion summary for server-side leaderboard attribution.
+     *
+     * <p>{@code qualifiedRealHumanWin} is true ONLY when at least 2 distinct real human players
+     * started the match, at least 2 of those real humans remained seated through completion (never
+     * abandoning/disconnecting to AI takeover), and the winner is one of those real humans.
+     */
+    public record MatchOutcome(
+            UUID matchId,
+            @Nullable UUID winnerUuid,
+            String winnerName,
+            int initialHumanCount,
+            int finishingHumanCount,
+            boolean qualifiedRealHumanWin) {}
+
     private final Random rng;
     private final Seat[] seats = new Seat[MAX_SEATS];
     private final List<StarlampCard> drawPile = new ArrayList<>();
@@ -179,6 +196,10 @@ public final class StarlampMatchEngine {
     private int matchElapsedTicks = 0;
     private int winnerSeat = -1;
     private StarlampCard winningCard = null;
+    @Nullable private UUID currentMatchId = null;
+    private final Set<UUID> matchInitialHumans = new HashSet<>();
+    private final Set<UUID> matchAbandonedHumans = new HashSet<>();
+    @Nullable private MatchOutcome pendingOutcome = null;
     private int nextAiNameCursor = 0;
     private int eventSequence = 0;
     private SoundCue lastSoundCue = SoundCue.NONE;
@@ -272,8 +293,11 @@ public final class StarlampMatchEngine {
         }
 
         // Mid-match protection: convert departing human into AI substitute so remaining players
-        // never stall
+        // never stall; record abandonment so a 2-human table degraded to 1 human + AI cannot count.
         Seat s = seats[idx];
+        if (s.playerUuid != null) {
+            matchAbandonedHumans.add(s.playerUuid);
+        }
         s.isAi = true;
         s.playerUuid = null;
         int aiIdx = pickUnusedAiIndex();
@@ -347,6 +371,10 @@ public final class StarlampMatchEngine {
         matchElapsedTicks = 0;
         winnerSeat = -1;
         winningCard = null;
+        currentMatchId = null;
+        matchInitialHumans.clear();
+        matchAbandonedHumans.clear();
+        pendingOutcome = null;
         clearActionTelemetry();
         markDirty();
     }
@@ -371,6 +399,10 @@ public final class StarlampMatchEngine {
         bufferedNextSeat = -1;
         winnerSeat = -1;
         winningCard = null;
+        currentMatchId = null;
+        matchInitialHumans.clear();
+        matchAbandonedHumans.clear();
+        pendingOutcome = null;
         clearActionTelemetry();
         markDirty();
         return true;
@@ -426,6 +458,15 @@ public final class StarlampMatchEngine {
         matchElapsedTicks = 0;
         winnerSeat = -1;
         winningCard = null;
+        currentMatchId = UUID.randomUUID();
+        matchInitialHumans.clear();
+        matchAbandonedHumans.clear();
+        pendingOutcome = null;
+        for (Seat s : seats) {
+            if (s.occupied && !s.isAi && s.playerUuid != null) {
+                matchInitialHumans.add(s.playerUuid);
+            }
+        }
         clearActionTelemetry();
         activeSeat = hostSeat >= 0 && seats[hostSeat].occupied ? hostSeat : firstOccupiedSeat();
         emitSound(SoundCue.CARD_PLAY);
@@ -962,6 +1003,36 @@ public final class StarlampMatchEngine {
         this.bufferKind = BufferKind.NONE;
         this.bufferedNextSeat = -1;
         this.phaseTimerTicks = 0;
+        UUID matchId = this.currentMatchId != null ? this.currentMatchId : UUID.randomUUID();
+        Seat winnerObj = (winner >= 0 && winner < MAX_SEATS) ? seats[winner] : null;
+        int finishingHumans = 0;
+        for (Seat s : seats) {
+            if (s.occupied
+                    && !s.isAi
+                    && s.playerUuid != null
+                    && matchInitialHumans.contains(s.playerUuid)
+                    && !matchAbandonedHumans.contains(s.playerUuid)) {
+                finishingHumans++;
+            }
+        }
+        boolean winnerIsReal =
+                winnerObj != null
+                        && winnerObj.occupied
+                        && !winnerObj.isAi
+                        && winnerObj.playerUuid != null
+                        && matchInitialHumans.contains(winnerObj.playerUuid)
+                        && !matchAbandonedHumans.contains(winnerObj.playerUuid);
+        boolean qualified =
+                winnerIsReal && matchInitialHumans.size() >= 2 && finishingHumans >= 2;
+        this.pendingOutcome =
+                new MatchOutcome(
+                        matchId,
+                        winnerIsReal ? winnerObj.playerUuid : null,
+                        winnerObj != null ? winnerObj.name : "",
+                        matchInitialHumans.size(),
+                        finishingHumans,
+                        qualified);
+        this.currentMatchId = null;
         recordAction(winner, ACTION_WIN, finalCard);
         emitSound(SoundCue.MATCH_WIN);
         markDirty();
@@ -1101,6 +1172,14 @@ public final class StarlampMatchEngine {
         boolean was = dirty;
         dirty = false;
         return was;
+    }
+
+    /** Consumes the most recently completed match outcome once (idempotent per match). */
+    @Nullable
+    public MatchOutcome consumeCompletedMatch() {
+        MatchOutcome out = pendingOutcome;
+        pendingOutcome = null;
+        return out;
     }
 
     // -------------------------------------------------------------------------

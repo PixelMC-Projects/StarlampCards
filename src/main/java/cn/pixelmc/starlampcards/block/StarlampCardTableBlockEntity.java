@@ -11,6 +11,9 @@ import cn.pixelmc.starlampcards.network.StarlampNetwork;
 import cn.pixelmc.starlampcards.network.StarlampNetwork.ActionType;
 import cn.pixelmc.starlampcards.network.TableSnapshot;
 import cn.pixelmc.starlampcards.registry.StarlampRegistry;
+import cn.pixelmc.starlampcards.stats.StarlampManagerBridge;
+import cn.pixelmc.starlampcards.stats.StarlampWinStats;
+import net.minecraftforge.common.util.FakePlayer;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -69,13 +72,17 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
             StarlampMatchEngine.Seat s = be.engine.seat(i);
             if (s.occupied && !s.isAi && s.playerUuid != null) {
                 ServerPlayer sp = serverLevel.getServer().getPlayerList().getPlayer(s.playerUuid);
-                if (sp == null || sp.isRemoved() || sp.level() != serverLevel) {
+                if (sp == null
+                        || sp.hasDisconnected()
+                        || sp.isRemoved()
+                        || sp.level() != serverLevel) {
                     be.engine.leaveHuman(s.playerUuid);
                 }
             }
         }
 
         be.engine.tick();
+        be.handleCompletedMatchIfAny(serverLevel);
         if (be.engine.consumeDirty()) {
             be.broadcastFullSync(serverLevel);
         }
@@ -83,6 +90,10 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
 
     public void handlePlayerInteract(ServerPlayer player, int preferredSeat) {
         if (!(level instanceof ServerLevel serverLevel)) return;
+        if (player instanceof FakePlayer
+                || !player.getUUID().equals(player.getGameProfile().getId())) {
+            return;
+        }
         UUID uuid = player.getUUID();
         int existing = engine.seatOfPlayer(uuid);
         if (existing >= 0) {
@@ -171,9 +182,23 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
                 }
             }
         }
+        handleCompletedMatchIfAny(serverLevel);
         if (engine.consumeDirty()) {
             broadcastFullSync(serverLevel);
         }
+    }
+
+    private void handleCompletedMatchIfAny(ServerLevel serverLevel) {
+        StarlampMatchEngine.MatchOutcome outcome = engine.consumeCompletedMatch();
+        if (outcome == null || !outcome.qualifiedRealHumanWin() || outcome.winnerUuid() == null) {
+            return;
+        }
+        StarlampWinStats.get(serverLevel.getServer())
+                .recordHumanWin(
+                        outcome.matchId(),
+                        outcome.winnerUuid(),
+                        outcome.finishingHumanCount(),
+                        StarlampManagerBridge.scope());
     }
 
     public void evictAllPlayers() {
