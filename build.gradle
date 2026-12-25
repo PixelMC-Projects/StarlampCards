@@ -77,6 +77,7 @@ sourceSets {
 
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 tasks.named('processResources', ProcessResources).configure {
+    filteringCharset = 'UTF-8'
     def props = [mod_version: mod_version, mod_license: mod_license]
     inputs.properties props
     filesMatching('META-INF/mods.toml') { expand props }
