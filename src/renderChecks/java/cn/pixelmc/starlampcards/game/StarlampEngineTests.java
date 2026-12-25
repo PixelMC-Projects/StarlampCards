@@ -22,7 +22,7 @@ public final class StarlampEngineTests {
         testDrawTwoStackingAndNoWildBlock();
         testAutoDrawAndSkipWhenStuck();
         testWildColorTintAndSelection();
-        testWildWheelFreeColorAndZeroKeepTurn();
+        testWheelAlwaysSkips();
         testWildStarTideImmunityAndPersistence();
         testReverseInTwoPlayersAdvancesToOpponent();
         testTenFullRandomMatchesNeverDeadlock();
@@ -429,9 +429,7 @@ public final class StarlampEngineTests {
         check(eng.activeSeat() == 1, "Advances to Seat 1");
     }
 
-    private static void testWildWheelFreeColorAndZeroKeepTurn() {
-        // Verify across seeds that BOTH +0 (keep turn, free color) and >0 (draw & skip, free color)
-        // behave properly
+    private static void testWheelAlwaysSkips() {
         boolean sawZero = false;
         boolean sawPenalty = false;
         for (int seed = 1; seed <= 40 && !(sawZero && sawPenalty); seed++) {
@@ -464,8 +462,13 @@ public final class StarlampEngineTests {
             if (penalty == 0) {
                 sawZero = true;
                 check(eng.seat(1).hand.size() == before, "+0 draws no cards");
-                check(eng.activeSeat() == 1, "+0 lets victim take their turn");
-                check(eng.activeColor() == null, "Victim can play any color");
+                check(eng.bufferKind() == BufferKind.SKIPPED_HOLD, "+0 skips without drawing");
+                check(!eng.playCard(1, 0), "No free play on +0");
+                drainBuffersToPlayable(eng);
+                check(
+                        eng.activeSeat() == 0 && eng.phase() == MatchPhase.PLAYING_TURN,
+                        "Caster resumes");
+                check(eng.activeColor() == null, "Caster can play any color");
             } else {
                 sawPenalty = true;
                 check(eng.seat(1).hand.size() == before + penalty, "Victim draws wheel penalty");

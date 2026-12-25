@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package cn.pixelmc.starlampcards.game;
 
+import cn.pixelmc.starlampcards.game.StarlampAiPlayer.Remark;
 import cn.pixelmc.starlampcards.game.StarlampCard.CardColor;
 import cn.pixelmc.starlampcards.game.StarlampCard.CardKind;
 
@@ -101,6 +102,7 @@ public final class StarlampMatchEngine {
         public final List<StarlampCard> hand = new ArrayList<>();
         public String bubbleText = "";
         public int bubbleTicksLeft;
+        private String lastAiLine = "";
         public int starTideDodges;
         public int starTideHits;
         public int wheelTotalDrawn;
@@ -118,6 +120,7 @@ public final class StarlampMatchEngine {
             hand.clear();
             bubbleText = "";
             bubbleTicksLeft = 0;
+            lastAiLine = "";
             starTideDodges = 0;
             starTideHits = 0;
             wheelTotalDrawn = 0;
@@ -127,6 +130,7 @@ public final class StarlampMatchEngine {
             hand.clear();
             bubbleText = "";
             bubbleTicksLeft = 0;
+            lastAiLine = "";
             starTideDodges = 0;
             starTideHits = 0;
             wheelTotalDrawn = 0;
@@ -160,6 +164,8 @@ public final class StarlampMatchEngine {
             boolean qualifiedRealHumanWin) {}
 
     private final Random rng;
+    // Dialogue frequency must not affect shuffles, spins, or AI decisions.
+    private final Random chatter = new Random();
     private final Seat[] seats = new Seat[MAX_SEATS];
     private final List<StarlampCard> drawPile = new ArrayList<>();
     private final List<StarlampCard> discardPile = new ArrayList<>();
@@ -308,7 +314,8 @@ public final class StarlampMatchEngine {
             resetToEmptyLobby();
         } else if (activeSeat == idx) {
             if (phase == MatchPhase.CHOOSING_COLOR) {
-                pickWildColor(idx, StarlampAiPlayer.chooseWildColor(s.hand, rng));
+                pickWildColor(
+                        idx, StarlampAiPlayer.chooseWildColor(s.hand, activeColor, totalRounds));
             } else if (phase == MatchPhase.PLAYING_TURN && !autoDrawPending) {
                 aiThinkTicks = AI_THINK_MIN_TICKS;
             }
@@ -529,7 +536,8 @@ public final class StarlampMatchEngine {
                     }
                     if (aiThinkTicks <= 0) {
                         CardColor pick =
-                                StarlampAiPlayer.chooseWildColor(seats[activeSeat].hand, rng);
+                                StarlampAiPlayer.chooseWildColor(
+                                        seats[activeSeat].hand, activeColor, totalRounds);
                         pickWildColor(activeSeat, pick);
                         changed = true;
                     }
@@ -579,19 +587,15 @@ public final class StarlampMatchEngine {
         topWildDisplayColor = null;
         emitSound(SoundCue.CARD_PLAY);
 
-        if (seat.isAi) {
-            String bubble = StarlampAiPlayer.maybeBubbleOnPlay(card, seat.hand.size(), rng);
-            if (bubble != null) {
-                setBubbleInternal(seatIndex, bubble);
-            }
-        }
-
         // Check immediate win FIRST (emptied hand on any card, including wilds!)
         if (seat.hand.isEmpty()) {
             finishMatch(seatIndex, card);
             return true;
         }
 
+        if (seat.isAi) {
+            react(seat, StarlampAiPlayer.playRemark(card, seat.hand.size(), pendingDrawStack));
+        }
         recordAction(seatIndex, ACTION_PLAY_CARD, card);
 
         switch (card.kind()) {
@@ -630,8 +634,8 @@ public final class StarlampMatchEngine {
                 emitToast(
                         TOAST_DRAW_TWO,
                         pendingDrawStack >= 4 ? 0xFFC94F49 : card.color().primary,
-                        "哆加叠加 +" + pendingDrawStack,
-                        "下家需继续叠 +2 或自动补牌");
+                        "待补牌 +" + pendingDrawStack,
+                        "只能续叠 +2，否则补牌并跳过");
                 enterActionCardBuffer(nextOccupiedSeat(activeSeat, 1));
             }
             case WILD_COLOR -> {
@@ -661,7 +665,7 @@ public final class StarlampMatchEngine {
                 activeColor = null;
                 starTideActive = true;
                 starTideCasterSeat = seatIndex;
-                emitToast(TOAST_STARTIDE, 0xFF7BE8DF, "星潮降临", "其余玩家出牌前触发 50% 判定");
+                emitToast(TOAST_STARTIDE, 0xFF7BE8DF, "星潮降临", "其他玩家回合前判定 · +2 优先");
                 advanceTurnBy(1);
             }
         }
@@ -818,9 +822,9 @@ public final class StarlampMatchEngine {
         autoDrawPending = false;
         aiThinkTicks = 0;
 
-        // Before each non-caster player's turn, roll Star Tide 50/50 after a clear countdown
-        // buffer!
-        if (starTideActive && seatIndex != starTideCasterSeat) {
+        // A tide hit skips a seat. Never let it pass an outstanding +2 to the wrong player.
+        // The tide stays active and resumes on the next eligible ordinary turn.
+        if (pendingDrawStack == 0 && starTideActive && seatIndex != starTideCasterSeat) {
             starTideTargetSeat = seatIndex;
             starTideOutcomeDanger = rng.nextBoolean();
             enterInteractiveBuffer(
@@ -876,26 +880,21 @@ public final class StarlampMatchEngine {
     private void executeAutoDrawAndSkip() {
         autoDrawPending = false;
         int drawCount = pendingDrawStack > 0 ? pendingDrawStack : 1;
-        pendingDrawStack = 0;
         int drawerSeat = activeSeat;
         Seat s = seats[drawerSeat];
         for (int i = 0; i < drawCount; i++) {
             s.hand.add(drawOneFromPile());
         }
         sortHand(s);
+        pendingDrawStack = 0;
         recordAction(drawerSeat, ACTION_DRAW_CARD, null);
         emitToast(
                 TOAST_AUTO_DRAW,
                 drawCount >= 2 ? 0xFFD99A2E : 0xFF9AB6B9,
                 s.name + (drawCount >= 2 ? (" 补牌 +" + drawCount) : " 自动摸牌 +1"),
-                "无牌可出 · 本回合跳过");
+                drawCount >= 2 ? "叠加已结清 · 本回合跳过" : "无牌可出 · 本回合跳过");
         emitSound(SoundCue.CARD_DRAW);
-        if (s.isAi) {
-            String bubble = StarlampAiPlayer.maybeBubbleOnDraw(drawCount, rng);
-            if (bubble != null) {
-                setBubbleInternal(drawerSeat, bubble);
-            }
-        }
+        react(s, drawCount == 1 ? Remark.DRAW_ONE : Remark.PAY_STACK);
         // Stay briefly on the drawer (human OR AI) with countdown so they see the drawn cards land
         // before passing to the next player!
         enterHoldBuffer(
@@ -919,19 +918,19 @@ public final class StarlampMatchEngine {
                     victim.name + " 转盘 +" + penalty,
                     "补牌并跳过本回合 · 不锁色");
             emitSound(SoundCue.CARD_DRAW);
-            if (victim.isAi) {
-                String bubble = StarlampAiPlayer.maybeBubbleOnDraw(penalty, rng);
-                if (bubble != null) setBubbleInternal(wheelVictimSeat, bubble);
-            }
+            react(victim, Remark.WHEEL_DRAW);
             // Hold briefly on victim after drawing before passing turn (activeColor stays null!)
             enterHoldBuffer(
                     BufferKind.POST_DRAW_HOLD,
                     POST_DRAW_HOLD_TICKS,
                     nextOccupiedSeat(wheelVictimSeat, 1));
         } else {
-            // Rolled +0! Safe — victim keeps their turn with free color (activeColor == null)
-            emitToast(TOAST_WHEEL, 0xFF3E8C68, victim.name + " 转盘 +0", "幸运安全 · 任意花色继续出牌");
-            enterNormalTurnPlayableCheck(wheelVictimSeat);
+            react(victim, Remark.WHEEL_ZERO);
+            emitToast(TOAST_WHEEL, 0xFF3E8C68, victim.name + " 转盘 +0", "无需补牌 · 跳过本回合");
+            enterHoldBuffer(
+                    BufferKind.SKIPPED_HOLD,
+                    SKIPPED_HOLD_TICKS,
+                    nextOccupiedSeat(wheelVictimSeat, 1));
         }
     }
 
@@ -950,9 +949,7 @@ public final class StarlampMatchEngine {
             recordAction(starTideTargetSeat, ACTION_DRAW_CARD, null);
             emitToast(TOAST_STARTIDE, 0xFFC94F49, target.name + " 星潮命中 +4", "补牌 4 张并跳过本回合");
             emitSound(SoundCue.STARTIDE_HIT);
-            if (target.isAi) {
-                setBubbleInternal(starTideTargetSeat, "呜哇被星潮砸中了！");
-            }
+            react(target, Remark.TIDE_HIT);
             enterHoldBuffer(
                     BufferKind.POST_DRAW_HOLD,
                     POST_DRAW_HOLD_TICKS,
@@ -960,6 +957,7 @@ public final class StarlampMatchEngine {
         } else {
             // Safe! Star Tide continues to the next player after this turn
             target.starTideDodges++;
+            react(target, Remark.TIDE_SAFE);
             emitToast(TOAST_STARTIDE, 0xFF3E8C68, target.name + " 星潮安全", "躲过一劫 · 星潮继续顺延");
             emitSound(SoundCue.STARTIDE_SAFE);
             enterNormalTurnPlayableCheck(starTideTargetSeat);
@@ -1135,6 +1133,19 @@ public final class StarlampMatchEngine {
             }
         }
         return 0;
+    }
+
+    private void react(Seat seat, Remark event) {
+        if (!seat.isAi) return;
+        String line = event.pick(chatter, seat.lastAiLine);
+        if (line == null) {
+            // A previous hand-size or action remark may no longer be true.
+            seat.bubbleText = "";
+            seat.bubbleTicksLeft = 0;
+            return;
+        }
+        seat.lastAiLine = line;
+        setBubbleInternal(seat.index, line);
     }
 
     private void setBubbleInternal(int seatIndex, String text) {

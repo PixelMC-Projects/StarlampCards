@@ -50,9 +50,9 @@ public record StarlampCard(CardColor color, CardKind kind, int number)
         NUMBER("数字牌", ""),
         SKIP("跳过牌", "下家本回合轮空"),
         REVERSE("反转牌", "反转出牌顺序"),
-        DRAW_TWO("哆加牌", "下家 +2，可继续叠加"),
+        DRAW_TWO("哆加牌", "下家只能叠 +2，否则补牌并跳过"),
         WILD_COLOR("焕色牌", "指定下一种颜色"),
-        WILD_WHEEL("转盘牌", "下家转大转盘 +0/+2/+4/+8，不锁色"),
+        WILD_WHEEL("转盘牌", "下家 +0/+2/+4/+8，均跳过，不锁色"),
         WILD_STARTIDE("星潮牌", "他人出牌前 50% 判定 +4，不锁色");
 
         public final String zhName;

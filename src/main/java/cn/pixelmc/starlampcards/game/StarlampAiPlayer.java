@@ -16,10 +16,42 @@ import java.util.Random;
  */
 public final class StarlampAiPlayer {
     public static final String[] AI_NAMES = {"雪鸮", "灰狐", "松鼠", "银鹿"};
-    private static final String[] BUBBLE_STACK = {"叠起来！", "别客气，继续叠！", "接好这手 +2"};
-    private static final String[] BUBBLE_WILD = {"换个运气试试", "交给星灯转盘！", "星潮来咯，祝好运"};
-    private static final String[] BUBBLE_LOW = {"只剩一张啦", "快要收尾了！"};
-    private static final String[] BUBBLE_DRAW = {"手下留情呀", "哎呀，没接上…"};
+
+    /** Only describe public events. Each line stays within the quick-bubble text budget. */
+    enum Remark {
+        FOLLOW(28, "我也跟一张。", "这张正好！", "接得上。", "轮到我啦。", "就它了。"),
+        ONE_LEFT(95, "只剩一张啦！", "手里还一张。", "就差最后一张！"),
+        SKIP(75, "这轮先歇歇。", "下家停一停！", "跳过一位！"),
+        REVERSE(75, "掉头啦！", "转个方向！", "这回反着走。"),
+        PLUS_TWO(85, "接好这张 +2！", "来张 +2！", "这张加二，谁接？"),
+        STACK(90, "再叠两张！", "这手 +2 我接了！", "再加二，接得住吗？"),
+        COLOR(80, "让我挑个花色。", "花色由我选啦！", "瞧瞧选哪种花色。"),
+        WHEEL(85, "交给星灯转盘！", "转盘上场！", "转盘会停在哪儿？"),
+        TIDE(85, "星潮来了，祝好运！", "小心星潮！", "听，星潮来了。"),
+        DRAW_ONE(45, "摸一张，过。", "这手接不上。", "我先摸一张。"),
+        PAY_STACK(85, "叠不动了，我补。", "这摞我收下了。", "没接住，补牌。"),
+        WHEEL_ZERO(90, "零张！这轮我过。", "不用补，歇一轮。", "转了个零，过。"),
+        WHEEL_DRAW(80, "转盘让我补牌啦。", "转盘没放过我。", "转盘这手我收了。"),
+        TIDE_HIT(100, "呜哇，被星潮砸中了！", "星潮送了我四张。", "星潮砸中我啦！"),
+        TIDE_SAFE(65, "躲过星潮了！", "好险，星潮擦肩。", "星潮没砸中我！");
+
+        private final int percent;
+        private final String[] lines;
+
+        Remark(int percent, String... lines) {
+            this.percent = percent;
+            this.lines = lines;
+        }
+
+        String pick(Random rng, String previous) {
+            if (rng.nextInt(100) >= percent) return null;
+            int i = rng.nextInt(lines.length);
+            if (lines[i].equals(previous)) {
+                i = (i + 1 + rng.nextInt(lines.length - 1)) % lines.length;
+            }
+            return lines[i];
+        }
+    }
 
     private StarlampAiPlayer() {}
 
@@ -113,42 +145,63 @@ public final class StarlampAiPlayer {
         return score;
     }
 
-    /** Picks the suit the AI holds the most of (fallback random). */
-    public static CardColor chooseWildColor(List<StarlampCard> hand, Random rng) {
-        int[] counts = new int[4];
-        for (StarlampCard c : hand) {
-            if (!c.isWild()) {
-                counts[c.color().ordinal()]++;
-            }
+    /** Compatibility entry point for callers without public table state. */
+    public static CardColor chooseWildColor(List<StarlampCard> hand, Random ignored) {
+        return chooseWildColor(hand, null, 0);
+    }
+
+    /** Prefer depth, then the strongest follow-up. On exact ties, change the previous suit. */
+    static CardColor chooseWildColor(List<StarlampCard> hand, CardColor previous, int round) {
+        CardColor[] suits = CardColor.SUITS;
+        int[] counts = new int[suits.length];
+        int[] strongest = new int[suits.length];
+        for (StarlampCard card : hand) {
+            if (card.isWild()) continue;
+            int suit = card.color().ordinal();
+            counts[suit]++;
+            int strength =
+                    switch (card.kind()) {
+                        case DRAW_TWO -> 12;
+                        case SKIP -> 11;
+                        case REVERSE -> 10;
+                        default -> card.number();
+                    };
+            strongest[suit] = Math.max(strongest[suit], strength);
         }
-        int best = rng.nextInt(4);
-        int max = -1;
-        for (int i = 0; i < 4; i++) {
-            if (counts[i] > max) {
-                max = counts[i];
+        // No locked suit after a wheel or tide. Rotate ties by round instead of favoring red.
+        int start = previous != null && previous.isSuit() ? previous.ordinal() + 1 : round;
+        start = Math.floorMod(start, suits.length);
+        int best = start;
+        for (int offset = 1; offset < suits.length; offset++) {
+            int i = (start + offset) % suits.length;
+            if (counts[i] > counts[best]
+                    || (counts[i] == counts[best] && strongest[i] > strongest[best])) {
                 best = i;
             }
         }
-        return CardColor.SUITS[best];
+        return suits[best];
+    }
+
+    static Remark playRemark(StarlampCard played, int remainingCards, int pendingDrawStack) {
+        if (remainingCards == 1) return Remark.ONE_LEFT;
+        return switch (played.kind()) {
+            case NUMBER -> Remark.FOLLOW;
+            case SKIP -> Remark.SKIP;
+            case REVERSE -> Remark.REVERSE;
+            case DRAW_TWO -> pendingDrawStack > 0 ? Remark.STACK : Remark.PLUS_TWO;
+            case WILD_COLOR -> Remark.COLOR;
+            case WILD_WHEEL -> Remark.WHEEL;
+            case WILD_STARTIDE -> Remark.TIDE;
+        };
     }
 
     public static String maybeBubbleOnPlay(StarlampCard played, int remainingCards, Random rng) {
-        if (remainingCards == 1 && rng.nextFloat() < 0.72f) {
-            return BUBBLE_LOW[rng.nextInt(BUBBLE_LOW.length)];
-        }
-        if (played.kind() == CardKind.DRAW_TWO && rng.nextFloat() < 0.48f) {
-            return BUBBLE_STACK[rng.nextInt(BUBBLE_STACK.length)];
-        }
-        if (played.isWild() && rng.nextFloat() < 0.45f) {
-            return BUBBLE_WILD[rng.nextInt(BUBBLE_WILD.length)];
-        }
-        return null;
+        if (remainingCards <= 0) return null;
+        return playRemark(played, remainingCards, 0).pick(rng, "");
     }
 
     public static String maybeBubbleOnDraw(int drawnCount, Random rng) {
-        if (drawnCount >= 2 && rng.nextFloat() < 0.55f) {
-            return BUBBLE_DRAW[rng.nextInt(BUBBLE_DRAW.length)];
-        }
-        return null;
+        if (drawnCount <= 0) return null;
+        return (drawnCount == 1 ? Remark.DRAW_ONE : Remark.PAY_STACK).pick(rng, "");
     }
 }

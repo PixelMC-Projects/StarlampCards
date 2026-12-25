@@ -931,7 +931,7 @@ public final class StarlampTableScreen extends Screen {
                     (snap.phase() != MatchPhase.PLAYING_TURN
                                     || snap.activeSeat() != snap.viewerSeat())
                             ? "等待你的回合"
-                            : "当前不可出该牌";
+                            : snap.pendingDrawStack() > 0 ? "只能续叠 +2" : "当前不可出该牌";
         }
         rejectHintAlpha = moveTowardSmooth(rejectHintAlpha, unplayableDrag ? 1f : 0f, 13f, dt);
     }
@@ -1135,7 +1135,12 @@ public final class StarlampTableScreen extends Screen {
             // Local player's own countdown ring right above the center of their fan hand!
             String cap =
                     switch (snap.bufferKind()) {
-                        case SKIPPED_HOLD -> "被禁手跳过";
+                        case SKIPPED_HOLD ->
+                                snap.topDiscard() != null
+                                                && snap.topDiscard().kind()
+                                                        == StarlampCard.CardKind.WILD_WHEEL
+                                        ? "转盘 +0 · 跳过"
+                                        : "被禁手跳过";
                         case POST_DRAW_HOLD -> "已摸牌";
                         default -> "";
                     };
