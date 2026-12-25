@@ -423,7 +423,8 @@ public final class StarlampMatchEngine {
         if (phase != MatchPhase.LOBBY && phase != MatchPhase.FINISHED) return false;
         if (requesterSeat < 0 || requesterSeat >= MAX_SEATS) return false;
         if (hostSeat >= 0 && requesterSeat != hostSeat) return false;
-        if (occupiedCount() < 2) return false;
+        int playerCount = occupiedCount();
+        if (playerCount < 2) return false;
 
         buildFreshDeck();
         for (Seat s : seats) {
@@ -475,9 +476,8 @@ public final class StarlampMatchEngine {
             }
         }
         clearActionTelemetry();
-        activeSeat = hostSeat >= 0 && seats[hostSeat].occupied ? hostSeat : firstOccupiedSeat();
         emitSound(SoundCue.CARD_PLAY);
-        beginTurnFor(activeSeat);
+        beginTurnFor(randomOccupiedSeat(playerCount));
         return true;
     }
 
@@ -1096,11 +1096,15 @@ public final class StarlampMatchEngine {
         return cur;
     }
 
-    private int firstOccupiedSeat() {
-        for (int i = 0; i < MAX_SEATS; i++) {
-            if (seats[i].occupied) return i;
+    private int randomOccupiedSeat(int playerCount) {
+        // Draw among occupied seats directly. Walking forward from an empty seat biases its neighbor.
+        int pick = rng.nextInt(playerCount);
+        for (Seat seat : seats) {
+            if (!seat.occupied) continue;
+            if (pick == 0) return seat.index;
+            pick--;
         }
-        return 0;
+        throw new IllegalStateException("Seat count changed while starting the match");
     }
 
     private void reassignHost() {
