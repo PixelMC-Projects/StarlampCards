@@ -2,6 +2,7 @@
 package cn.pixelmc.starlampcards.client;
 
 import cn.pixelmc.starlampcards.client.ui.StarlampDraw;
+import cn.pixelmc.starlampcards.client.ui.StarlampDeal;
 import cn.pixelmc.starlampcards.client.ui.StarlampGlass;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -75,6 +76,90 @@ public final class StarlampSkijaBlitter implements AutoCloseable {
     }
 
     private static boolean libraryLoaded = false;
+    // Accessed on the render thread. The parked context keeps shaders and fonts, but never
+    // the player's hand, a world snapshot, a screen or a full-resolution render target.
+    private static StarlampSkijaBlitter idle;
+
+    static StarlampSkijaBlitter acquire() {
+        StarlampSkijaBlitter next = idle;
+        idle = null;
+        return next == null ? new StarlampSkijaBlitter() : next;
+    }
+
+    static void discardIdle() {
+        if (idle != null) idle.close();
+        idle = null;
+    }
+
+    static void prime() {
+        if (idle != null || GLFW.glfwGetCurrentContext() == 0) return;
+        StarlampSkijaBlitter warm = new StarlampSkijaBlitter();
+        try {
+            ensureSkijaLoaded();
+            warm.draw = new StarlampDraw();
+            warm.glass = new StarlampGlass();
+            Minecraft mc = Minecraft.getInstance();
+            int width = mc == null || mc.getWindow() == null ? 1920 : mc.getWindow().getWidth();
+            int height = mc == null || mc.getWindow() == null ? 1080 : mc.getWindow().getHeight();
+            float pixelScale =
+                    Math.max(
+                            .75f,
+                            Math.min(1.65f, Math.min(width * .46f / 880, height * .48f / 520)));
+            warm.ensureGlContextOnGameThread();
+            warm.glContext.enter();
+            try {
+                // Exercise the same downsample, blur and glass pipelines as a real lobby.
+                // Read our own scratch target before painting it. Never sample the game.
+                warm.ensureDirectContextAndTargetInContext(1316, 740, 1316, 740);
+                warm.gpuSurface.getCanvas().clear(0);
+                warm.directContext.flushAndSubmit(warm.gpuSurface);
+                warm.paintGpuSurfaceInContext(
+                        1316,
+                        740,
+                        1316,
+                        740,
+                        warm.gpuTexId,
+                        1316,
+                        740,
+                        (c, d, g) -> StarlampDeal.warmUp(c, d, g, pixelScale));
+                warm.draw.clearTableImages();
+                warm.releaseGpuTargetInContext();
+            } finally {
+                warm.glContext.leave();
+            }
+            idle = warm;
+        } catch (RuntimeException | LinkageError failure) {
+            LOGGER.warn(
+                    "Skipping optional Starlamp prewarm; the screen will initialize on demand",
+                    failure);
+            warm.close();
+        }
+    }
+
+    void park() {
+        if (closed
+                || idle != null
+                || gpuFallback
+                || glContext == null
+                || GLFW.glfwGetCurrentContext() != glContext.gameWindow()) {
+            close();
+            return;
+        }
+        try {
+            glContext.enter();
+            try {
+                draw.clearTableImages();
+                glass.clearBackdrop();
+                releaseGpuTargetInContext();
+            } finally {
+                glContext.leave();
+            }
+            idle = this;
+        } catch (RuntimeException failure) {
+            LOGGER.warn("Could not park the Starlamp renderer", failure);
+            close();
+        }
+    }
 
     private StarlampDraw draw;
     private StarlampGlass glass;
@@ -182,6 +267,7 @@ public final class StarlampSkijaBlitter implements AutoCloseable {
             glass = new StarlampGlass();
         }
 
+        draw.setPixelScale(safeH / virtualH);
         if (!gpuFallback) {
             // Read Minecraft's main color texture handle on game thread (zero GL state mutation)
             int mcColorTex = 0;
@@ -780,6 +866,7 @@ public final class StarlampSkijaBlitter implements AutoCloseable {
     }
 
     private void releaseGpuTargetInContext() {
+        if (draw != null) draw.dropFoldingPage();
         releaseBackdropResourcesInContext();
         if (gpuSurface != null) {
             gpuSurface.close();

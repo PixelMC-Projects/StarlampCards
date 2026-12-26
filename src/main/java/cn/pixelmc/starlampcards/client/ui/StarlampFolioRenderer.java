@@ -55,6 +55,14 @@ public final class StarlampFolioRenderer {
 
     private StarlampFolioRenderer() {}
 
+    static float championX() {
+        return PAD_X + RESULT_LEFT_W * .5f;
+    }
+
+    static float championY() {
+        return BODY_Y + 120f;
+    }
+
     // =========================================================================
     // Single Source of Truth Hitboxes & Layout Helpers
     // =========================================================================
@@ -121,6 +129,10 @@ public final class StarlampFolioRenderer {
                 card.getTop() + ADD_AI_BTN_TOP_OFFSET,
                 ADD_AI_BTN_W,
                 ADD_AI_BTN_H);
+    }
+
+    public static float entranceOffset(float enterT) {
+        return 26f * (1 - StarlampOverlayRenderer.easeOutBack(clamp01(enterT)));
     }
 
     public static Rect lobbyRemoveAiRect(float x, float y, int slot) {
@@ -241,15 +253,15 @@ public final class StarlampFolioRenderer {
         float h = FOLIO_H;
         float enterT = clamp01(a.enterT());
         float enterAlpha = clamp01(enterT * 1.35f);
-        float enterScale = 0.94f + 0.06f * StarlampOverlayRenderer.easeOutBack(enterT);
+        // Preserve a single pixel density for labels through the entrance. Scaling the
+        // whole folio creates a new set of glyphs every frame on high-DPI screens.
+        float rise = entranceOffset(enterT);
 
         int layer =
                 StarlampDraw.saveLayerAlpha(
                         c, Rect.makeXYWH(x - 64f, y - 56f, w + 128f, h + 120f), enterAlpha);
         c.save();
-        c.translate(x + w * 0.5f, y + h * 0.5f);
-        c.scale(enterScale, enterScale);
-        c.translate(-(x + w * 0.5f), -(y + h * 0.5f));
+        c.translate(0, rise);
 
         drawFolioShell(
                 c,
@@ -270,98 +282,144 @@ public final class StarlampFolioRenderer {
         }
         drawLobbyReadinessPill(c, d, glass, x, y, occupiedCount);
 
-        float bodyY = y + BODY_Y;
-        float bodyH = BODY_H;
+        // Draw the table first and let the place cards follow by one short beat.
+        // This also keeps first-frame atlas uploads out of the initial glass pass.
+        float bodyAlpha = StarlampMotionArt.smooth(enterT, .09f, .54f);
+        if (bodyAlpha > .001f) {
+            float bodyY = y + BODY_Y;
+            float bodyH = BODY_H;
+            int body =
+                    StarlampDraw.saveLayerAlpha(
+                            c, Rect.makeXYWH(x - 12, bodyY - 24, w + 24, bodyH + 48), bodyAlpha);
 
-        // --- Left Column: Clean Frosted Tabletop Seat Preview Diagram ---
-        float leftX = x + PAD_X;
-        float leftW = LOBBY_LEFT_W;
-        glass.drawFrostedSurface(
-                c, leftX, bodyY, leftW, bodyH, StarlampDraw.R_SUB_CARD, GlassPreset.SUB_CARD);
+            // --- Left Column: Clean Frosted Tabletop Seat Preview Diagram ---
+            float leftX = x + PAD_X;
+            float leftW = LOBBY_LEFT_W;
+            glass.drawFrostedSurface(
+                    c, leftX, bodyY, leftW, bodyH, StarlampDraw.R_SUB_CARD, GlassPreset.SUB_CARD);
 
-        d.drawTextLeft(c, "牌桌席位", leftX + 18f, bodyY + 26f, 12.5f, true, StarlampDraw.INK_PRIMARY);
-        d.drawTextRight(
-                c,
-                "逆时针轮转",
-                leftX + leftW - 18f,
-                bodyY + 26f,
-                11f,
-                false,
-                false,
-                StarlampDraw.INK_MUTED);
-        d.drawDividerH(
-                c, leftX + 16f, leftX + leftW - 16f, bodyY + 38f, StarlampDraw.HAIRLINE_DIVIDER);
+            d.drawTextLeft(
+                    c, "牌桌席位", leftX + 18f, bodyY + 26f, 12.5f, true, StarlampDraw.INK_PRIMARY);
+            d.drawTextRight(
+                    c,
+                    "逆时针轮转",
+                    leftX + leftW - 18f,
+                    bodyY + 26f,
+                    11f,
+                    false,
+                    false,
+                    StarlampDraw.INK_MUTED);
+            d.drawDividerH(
+                    c,
+                    leftX + 16f,
+                    leftX + leftW - 16f,
+                    bodyY + 38f,
+                    StarlampDraw.HAIRLINE_DIVIDER);
 
-        drawTableTopDiagram(c, d, glass, leftX + leftW * 0.5f, bodyY + 168f, safeSeats, a);
+            drawTableTopDiagram(c, d, glass, leftX + leftW * 0.5f, bodyY + 168f, safeSeats, a);
 
-        // Concise single-line rule ledger at bottom of left column
-        float ruleY = bodyY + bodyH - 44f;
-        d.drawDividerH(c, leftX + 16f, leftX + leftW - 16f, ruleY, StarlampDraw.HAIRLINE_DIVIDER);
-        d.drawTextCentered(
-                c,
-                "7 张起手 · 无牌自动摸 · 2–4 人",
-                leftX + leftW * 0.5f,
-                ruleY + 22f,
-                11.5f,
-                false,
-                false,
-                StarlampDraw.INK_SECONDARY);
+            // Concise single-line rule ledger at bottom of left column
+            float ruleY = bodyY + bodyH - 44f;
+            d.drawDividerH(
+                    c, leftX + 16f, leftX + leftW - 16f, ruleY, StarlampDraw.HAIRLINE_DIVIDER);
+            d.drawTextCentered(
+                    c,
+                    "7 张起手 · 无牌自动摸 · 2–4 人",
+                    leftX + leftW * 0.5f,
+                    ruleY + 22f,
+                    11.5f,
+                    false,
+                    false,
+                    StarlampDraw.INK_SECONDARY);
 
-        // --- Right Column: Clean 2x2 Frosted Seat Grid ---
-        float rightX = leftX + leftW + COL_GAP;
-        float rightW = w - PAD_X - (rightX - x);
-        d.drawTextLeft(c, "四席整备", rightX + 2f, bodyY + 14f, 12.5f, true, StarlampDraw.INK_PRIMARY);
-        d.drawTextRight(
-                c,
-                a.viewerIsHost() ? "房主可添置或移除 AI 牌友" : "由房主整备席位并开局",
-                rightX + rightW - 2f,
-                bodyY + 14f,
-                11f,
-                false,
-                false,
-                StarlampDraw.INK_MUTED);
+            c.restoreToCount(body);
 
-        for (int i = 0; i < Math.min(4, safeSeats.size()); i++) {
-            Rect cardRect = lobbySeatCardRect(x, y, i);
-            float pop =
-                    (a.seatPopT() != null && i < a.seatPopT().length)
-                            ? clamp01(a.seatPopT()[i])
-                            : 1f;
-            float btnHov =
-                    (a.seatBtnHover() != null && i < a.seatBtnHover().length)
-                            ? clamp01(a.seatBtnHover()[i])
-                            : 0f;
-            LobbySeat prev =
-                    (a.prevSeats() != null && i < a.prevSeats().length) ? a.prevSeats()[i] : null;
-            drawLobbySeatCard(
-                    c, d, glass, cardRect, safeSeats.get(i), prev, pop, btnHov, a.viewerIsHost());
+            float seatsAlpha = StarlampMotionArt.smooth(enterT, .19f, .68f);
+            if (seatsAlpha > .001f) {
+                int places =
+                        StarlampDraw.saveLayerAlpha(
+                                c,
+                                Rect.makeXYWH(x - 12, bodyY - 24, w + 24, bodyH + 48),
+                                seatsAlpha);
+                // --- Right Column: Clean 2x2 Frosted Seat Grid ---
+                float rightX = leftX + leftW + COL_GAP;
+                float rightW = w - PAD_X - (rightX - x);
+                d.drawTextLeft(
+                        c, "四席整备", rightX + 2f, bodyY + 14f, 12.5f, true, StarlampDraw.INK_PRIMARY);
+                d.drawTextRight(
+                        c,
+                        a.viewerIsHost() ? "房主可添置或移除 AI 牌友" : "由房主整备席位并开局",
+                        rightX + rightW - 2f,
+                        bodyY + 14f,
+                        11f,
+                        false,
+                        false,
+                        StarlampDraw.INK_MUTED);
+
+                for (int i = 0; i < Math.min(4, safeSeats.size()); i++) {
+                    Rect cardRect = lobbySeatCardRect(x, y, i);
+                    float pop =
+                            (a.seatPopT() != null && i < a.seatPopT().length)
+                                    ? clamp01(a.seatPopT()[i])
+                                    : 1f;
+                    float btnHov =
+                            (a.seatBtnHover() != null && i < a.seatBtnHover().length)
+                                    ? clamp01(a.seatBtnHover()[i])
+                                    : 0f;
+                    LobbySeat prev =
+                            (a.prevSeats() != null && i < a.prevSeats().length)
+                                    ? a.prevSeats()[i]
+                                    : null;
+                    drawLobbySeatCard(
+                            c,
+                            d,
+                            glass,
+                            cardRect,
+                            safeSeats.get(i),
+                            prev,
+                            pop,
+                            btnHov,
+                            a.viewerIsHost());
+                }
+
+                c.restoreToCount(places);
+            }
         }
 
-        // --- Clean Footer Bar ---
-        float footY = y + FOOTER_Y;
-        d.drawDividerH(c, x + PAD_X, x + w - PAD_X, footY, StarlampDraw.HAIRLINE_DIVIDER);
-        d.drawTextLeft(
-                c,
-                "开局后自动隐藏原版 HUD，保留纯净第一人称牌桌视角",
-                x + PAD_X,
-                footY + 37f,
-                11.5f,
-                false,
-                StarlampDraw.INK_MUTED);
+        float footerAlpha = StarlampMotionArt.smooth(enterT, .24f, .79f);
+        if (footerAlpha > .001f) {
+            float footY = y + FOOTER_Y;
+            int footer =
+                    StarlampDraw.saveLayerAlpha(
+                            c,
+                            Rect.makeXYWH(x - 12, footY - 12, w + 24, h - FOOTER_Y + 24),
+                            footerAlpha);
+            d.drawDividerH(c, x + PAD_X, x + w - PAD_X, footY, StarlampDraw.HAIRLINE_DIVIDER);
+            d.drawTextLeft(
+                    c,
+                    "开局后自动隐藏原版 HUD，保留纯净第一人称牌桌视角",
+                    x + PAD_X,
+                    footY + 37f,
+                    11.5f,
+                    false,
+                    StarlampDraw.INK_MUTED);
 
-        Rect leaveRect = lobbyLeaveRect(x, y);
-        drawSecondaryGlassButton(c, d, glass, leaveRect, "离开牌桌", a.leaveHover());
+            Rect leaveRect = lobbyLeaveRect(x, y);
+            drawSecondaryGlassButton(c, d, glass, leaveRect, "离开牌桌", a.leaveHover());
 
-        Rect startRect = lobbyStartRect(x, y);
-        if (!a.viewerIsHost()) {
-            drawWaitingPlaque(c, d, glass, startRect, "等待房主开局", a.pulseSec());
-        } else if (occupiedCount < 2) {
-            drawDisabledGlassButton(c, d, glass, startRect, "至少需 2 人 (" + occupiedCount + "/4)");
-        } else {
-            drawPrimaryGlassButton(
-                    c, d, glass, startRect, "开始对局 (" + occupiedCount + "/4)", a.startHover());
+            Rect startRect = lobbyStartRect(x, y);
+            if (!a.viewerIsHost()) {
+                drawWaitingPlaque(c, d, glass, startRect, "等待房主开局", a.pulseSec());
+            } else if (occupiedCount < 2) {
+                drawDisabledGlassButton(
+                        c, d, glass, startRect, "至少需 2 人 (" + occupiedCount + "/4)");
+            } else {
+                drawPrimaryGlassButton(
+                        c, d, glass, startRect, "开始对局 (" + occupiedCount + "/4)", a.startHover());
+            }
+
+            c.restoreToCount(footer);
         }
-
         c.restore();
         c.restoreToCount(layer);
     }
@@ -477,15 +535,15 @@ public final class StarlampFolioRenderer {
         float h = FOLIO_H;
         float enterT = clamp01(a.enterT());
         float enterAlpha = clamp01(enterT * 1.35f);
-        float enterScale = 0.94f + 0.06f * StarlampOverlayRenderer.easeOutBack(enterT);
+        // Preserve a single pixel density for labels through the entrance. Scaling the
+        // whole folio creates a new set of glyphs every frame on high-DPI screens.
+        float rise = entranceOffset(enterT);
 
         int layer =
                 StarlampDraw.saveLayerAlpha(
                         c, Rect.makeXYWH(x - 64f, y - 56f, w + 128f, h + 120f), enterAlpha);
         c.save();
-        c.translate(x + w * 0.5f, y + h * 0.5f);
-        c.scale(enterScale, enterScale);
-        c.translate(-(x + w * 0.5f), -(y + h * 0.5f));
+        c.translate(0, rise);
 
         drawFolioShell(
                 c,
@@ -511,14 +569,12 @@ public final class StarlampFolioRenderer {
         float leftW = RESULT_LEFT_W;
         float winReveal = StarlampOverlayRenderer.easeOutCubic(a.winnerCardT());
         if (winReveal > 0.01f) {
-            float winSlide = (1f - winReveal) * 14f;
             int winLayer =
                     StarlampDraw.saveLayerAlpha(
                             c,
                             Rect.makeXYWH(leftX - 16f, bodyY - 16f, leftW + 32f, bodyH + 40f),
                             winReveal);
             c.save();
-            c.translate(0f, winSlide);
             drawChampionShowcaseCard(
                     c,
                     d,
@@ -887,14 +943,12 @@ public final class StarlampFolioRenderer {
         // Smooth fade-out of previous occupant when removed
         if (!seat.occupied() && prevSeat != null && prevSeat.occupied() && popT < 0.99f) {
             float outT = 1f - StarlampOverlayRenderer.easeOutCubic(popT);
-            float sc = 0.94f + 0.06f * outT;
+            float lift = outT - 1;
             int save =
                     StarlampDraw.saveLayerAlpha(
                             c, Rect.makeXYWH(x - 10f, y - 10f, w + 20f, h + 20f), outT);
             c.save();
-            c.translate(x + w * 0.5f, y + h * 0.5f);
-            c.scale(sc, sc);
-            c.translate(-(x + w * 0.5f), -(y + h * 0.5f));
+            c.translate(0, 10 * lift);
             drawOccupiedLobbySlot(c, d, glass, card, prevSeat, 0f, viewerIsHost);
             c.restore();
             c.restoreToCount(save);
@@ -902,15 +956,13 @@ public final class StarlampFolioRenderer {
         }
 
         if (seat.occupied()) {
-            float sc = 0.93f + 0.07f * StarlampOverlayRenderer.easeOutBack(popT);
+            float lift = 1 - StarlampOverlayRenderer.easeOutBack(popT);
             float alpha = clamp01(popT * 1.4f);
             int save =
                     StarlampDraw.saveLayerAlpha(
                             c, Rect.makeXYWH(x - 12f, y - 12f, w + 24f, h + 24f), alpha);
             c.save();
-            c.translate(x + w * 0.5f, y + h * 0.5f);
-            c.scale(sc, sc);
-            c.translate(-(x + w * 0.5f), -(y + h * 0.5f));
+            c.translate(0, 10 * lift);
             drawOccupiedLobbySlot(c, d, glass, card, seat, btnHover, viewerIsHost);
             c.restore();
             c.restoreToCount(save);
@@ -1127,7 +1179,7 @@ public final class StarlampFolioRenderer {
         d.drawTextLeft(c, "本局冠军", pillX + 32f, pillY + 16f, 11.5f, true, StarlampDraw.ACCENT_GOLD);
 
         // Champion Portrait with softly fanned winning cards behind
-        float pCy = y + 120f;
+        float pCy = y + (championY() - BODY_Y);
         c.save();
         StarlampDraw.rotateAround(c, -17f, cx - 36f, pCy + 8f);
         StarlampCardArt.drawCard(
@@ -1522,7 +1574,8 @@ public final class StarlampFolioRenderer {
             Image skinHead) {
         c.save();
         c.clipRRect(RRect.makeXYWH(x, y, size, size, radius), ClipMode.INTERSECT, true);
-        if (skinHead != null) {
+        // Resource reloads may retire a skin while the previous seat is still fading.
+        if (skinHead != null && !skinHead.isClosed()) {
             c.drawImageRect(
                     skinHead,
                     Rect.makeWH(skinHead.getWidth(), skinHead.getHeight()),

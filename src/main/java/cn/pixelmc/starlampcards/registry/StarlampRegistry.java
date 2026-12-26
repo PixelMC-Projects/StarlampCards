@@ -91,6 +91,7 @@ public final class StarlampRegistry {
                                             StarlampSeatEntity::new, MobCategory.MISC)
                                     .sized(0.01f, 0.01f)
                                     .noSummon()
+                                    .noSave()
                                     .fireImmune()
                                     .clientTrackingRange(6)
                                     .updateInterval(20)

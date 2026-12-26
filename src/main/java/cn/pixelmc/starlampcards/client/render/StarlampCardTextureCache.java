@@ -104,17 +104,11 @@ public final class StarlampCardTextureCache {
             }
 
             NativeImage img = new NativeImage(NativeImage.Format.RGBA, TEX_W, TEX_H, false);
+            // The Skija RGBA bytes are already in NativeImage's little-endian ABGR layout.
+            buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             for (int y = 0; y < TEX_H; y++) {
-                int rowBase = y * TEX_W * 4;
                 for (int x = 0; x < TEX_W; x++) {
-                    int idx = rowBase + x * 4;
-                    int r = buf.get(idx) & 0xFF;
-                    int g = buf.get(idx + 1) & 0xFF;
-                    int b = buf.get(idx + 2) & 0xFF;
-                    int a = buf.get(idx + 3) & 0xFF;
-                    // NativeImage stores ABGR little-endian int
-                    int abgr = (a << 24) | (b << 16) | (g << 8) | r;
-                    img.setPixelRGBA(x, y, abgr);
+                    img.setPixelRGBA(x, y, buf.getInt((y * TEX_W + x) * 4));
                 }
             }
 

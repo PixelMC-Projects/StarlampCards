@@ -112,7 +112,23 @@ public final class StarlampOverlayRenderer {
             float alpha,
             float hoverGlow,
             boolean dragging,
-            float playReady) {}
+            float playReady,
+            float playable,
+            float wave,
+            float flip) {
+        public RenderedHandCard(
+                StarlampCard card,
+                float cx,
+                float cy,
+                float angleDeg,
+                float scale,
+                float alpha,
+                float hoverGlow,
+                boolean dragging,
+                float playReady) {
+            this(card, cx, cy, angleDeg, scale, alpha, hoverGlow, dragging, playReady, 0, 0, 1);
+        }
+    }
 
     /** Card flying from release point into the 3D table center discard pile. */
     public record FlyingCardVisual(
@@ -399,13 +415,25 @@ public final class StarlampOverlayRenderer {
             int h,
             HudState s,
             HudAnimState anim) {
+        renderInGameHud(c, d, glass, w, h, s, anim, -1);
+    }
+
+    public static void renderInGameHud(
+            Canvas c,
+            StarlampDraw d,
+            StarlampGlass glass,
+            int w,
+            int h,
+            HudState s,
+            HudAnimState anim,
+            float opening) {
         if (glass == null) {
             try (StarlampGlass fallback = new StarlampGlass()) {
-                renderInGameHudInternal(c, d, fallback, w, h, s, anim);
+                renderInGameHudInternal(c, d, fallback, w, h, s, anim, opening);
             }
             return;
         }
-        renderInGameHudInternal(c, d, glass, w, h, s, anim);
+        renderInGameHudInternal(c, d, glass, w, h, s, anim, opening);
     }
 
     private static void renderInGameHudInternal(
@@ -415,7 +443,8 @@ public final class StarlampOverlayRenderer {
             int w,
             int h,
             HudState s,
-            HudAnimState anim) {
+            HudAnimState anim,
+            float opening) {
         HudAnimState a = (anim != null) ? anim : HudAnimState.settled(s);
         float enterAlpha = clamp01(a.hudEnterAlpha());
         float enterSlide = (1f - easeOutCubic(enterAlpha)) * 12f;
@@ -423,6 +452,10 @@ public final class StarlampOverlayRenderer {
         // NOTE: Zero full-screen scrim and zero bottom dark curtain — the 3D card table, felt,
         // cards, and seated players stay 100% bright and crystal clear!
 
+        // Departing cards pass under the compass rim and its first-player nameplate.
+        boolean dealUnderlay =
+                opening >= 0 && a.renderedHand() != null && !a.renderedHand().isEmpty();
+        if (dealUnderlay) drawAnimatedFanHand(c, d, a.renderedHand(), a.flyingCards());
         int hudLayer = StarlampDraw.saveLayerAlpha(c, Rect.makeWH(w, h), enterAlpha);
         c.save();
         c.translate(0f, -enterSlide * 0.6f);
@@ -430,7 +463,8 @@ public final class StarlampOverlayRenderer {
         // 1. Top-left HUB frosted-glass dynamic 2/3/4-seat turn compass
         float compassCx = 94f;
         float compassCy = 94f;
-        drawTurnCompass(c, d, glass, compassCx, compassCy, s, a);
+        if (opening >= 0) StarlampDeal.compass(c, d, glass, w, h, s, a, opening);
+        else drawTurnCompass(c, d, glass, compassCx, compassCy, s, a);
 
         // 2. Warm-frosted parchment speech bubbles placed at each speaker's tabletop zone
         drawAnimatedSpeechBubbles(c, d, glass, w, h, a.activeBubbles());
@@ -443,6 +477,7 @@ public final class StarlampOverlayRenderer {
         c.restore();
         c.restoreToCount(hudLayer);
 
+        if (dealUnderlay) return;
         // 4. Restrained central table play-release halo while dragging a card
         drawPlayZoneBackdrop(c, d, w, h, a, s.activeColor());
 
@@ -617,7 +652,7 @@ public final class StarlampOverlayRenderer {
      *       active-turn halo, animated directional arcs, and crisp pixel avatars.
      * </ul>
      */
-    private static void drawTurnCompass(
+    static void drawTurnCompass(
             Canvas c,
             StarlampDraw d,
             StarlampGlass glass,
@@ -798,7 +833,7 @@ public final class StarlampOverlayRenderer {
         }
     }
 
-    private static void drawPixelAvatarCircle(
+    static void drawPixelAvatarCircle(
             Canvas c,
             StarlampDraw d,
             float cx,
@@ -816,7 +851,8 @@ public final class StarlampOverlayRenderer {
         float left = cx - r;
         float top = cy - r;
         float size = r * 2f;
-        if (skinHead != null) {
+        // Resource reloads may retire a skin while the previous seat is still fading.
+        if (skinHead != null && !skinHead.isClosed()) {
             c.drawImageRect(
                     skinHead,
                     Rect.makeWH(skinHead.getWidth(), skinHead.getHeight()),
@@ -1047,7 +1083,7 @@ public final class StarlampOverlayRenderer {
     }
 
     /** Renders live spring-animated hand cards (bright, even arc, drag-to-play tactile lift). */
-    private static void drawAnimatedFanHand(
+    public static void drawAnimatedFanHand(
             Canvas c,
             StarlampDraw d,
             List<RenderedHandCard> cards,
@@ -1088,7 +1124,13 @@ public final class StarlampOverlayRenderer {
         c.save();
         c.translate(rc.cx(), rc.cy());
         c.rotate(rc.angleDeg());
-        c.scale(sc, sc);
+        c.scale(sc * Math.max(.036f, Math.abs(rc.flip())), sc);
+        if (rc.flip() < 0) {
+            StarlampCardArt.drawCardBack(c, d, -cardW * .5f, -cardH * .5f, cardW, cardH);
+            c.restore();
+            c.restoreToCount(alphaLayer);
+            return;
+        }
 
         // Restrained champagne-gold play-ready aura when dragged past threshold
         if (rc.playReady() > 0.02f) {
@@ -1108,8 +1150,11 @@ public final class StarlampOverlayRenderer {
 
         // Always pass playable = true so hand cards remain uniformly bright and crisp
         boolean highlight = rc.dragging() || rc.hoverGlow() > 0.35f;
-        StarlampCardArt.drawCard(
-                c, d, rc.card(), -cardW * 0.5f, -cardH * 0.5f, cardW, cardH, true, highlight);
+        d.handImages.draw(c, d, rc.card(), highlight);
+
+        if (rc.playable() > .01f && !rc.dragging()) {
+            StarlampMotionArt.cardTip(c, d, rc.playable(), rc.wave());
+        }
 
         if (rc.playReady() > 0.02f) {
             d.strokeRRect(
@@ -1145,7 +1190,8 @@ public final class StarlampOverlayRenderer {
             c.save();
             c.translate(fc.cx(), fc.cy());
             c.rotate(fc.angleDeg());
-            c.scale(sc, sc);
+            float tilt = StarlampMotionArt.smooth(fc.progress(), .12f, 1);
+            c.scale(sc, sc * (1 - .45f * tilt));
             d.drawGlowCircle(
                     c,
                     0f,
@@ -1153,8 +1199,7 @@ public final class StarlampOverlayRenderer {
                     70f,
                     StarlampDraw.withAlpha(StarlampDraw.ACCENT_GOLD, 0.25f * (1f - fc.progress())),
                     0x00000000);
-            StarlampCardArt.drawCard(
-                    c, d, fc.card(), -cardW * 0.5f, -cardH * 0.5f, cardW, cardH, true, true);
+            d.handImages.draw(c, d, fc.card(), true);
             c.restore();
             c.restoreToCount(layer);
         }
@@ -1259,15 +1304,39 @@ public final class StarlampOverlayRenderer {
             float[] sectorHoverT,
             int flashSector,
             float pickFlash) {
+        renderColorPickerCard(
+                c, d, glass, cx, cy, openT, sectorHoverT, flashSector, pickFlash, null);
+    }
+
+    public static void renderColorPickerCard(
+            Canvas c,
+            StarlampDraw d,
+            StarlampGlass glass,
+            float cx,
+            float cy,
+            float openT,
+            float[] sectorHoverT,
+            int flashSector,
+            float pickFlash,
+            String[] counts) {
         if (glass == null) {
             try (StarlampGlass fallback = new StarlampGlass()) {
                 renderColorPickerCardInternal(
-                        c, d, fallback, cx, cy, openT, sectorHoverT, flashSector, pickFlash);
+                        c,
+                        d,
+                        fallback,
+                        cx,
+                        cy,
+                        openT,
+                        sectorHoverT,
+                        flashSector,
+                        pickFlash,
+                        counts);
             }
             return;
         }
         renderColorPickerCardInternal(
-                c, d, glass, cx, cy, openT, sectorHoverT, flashSector, pickFlash);
+                c, d, glass, cx, cy, openT, sectorHoverT, flashSector, pickFlash, counts);
     }
 
     private static void renderColorPickerCardInternal(
@@ -1279,12 +1348,13 @@ public final class StarlampOverlayRenderer {
             float openT,
             float[] sectorHoverT,
             int flashSector,
-            float pickFlash) {
+            float pickFlash,
+            String[] counts) {
         float open = clamp01(openT);
         if (open <= 0.01f && pickFlash <= 0.01f) return;
 
         float r = 114f;
-        float popScale = 0.62f + 0.38f * easeOutBack(open);
+        float popScale = StarlampDial.colorScale(open);
         float alpha = Math.max(clamp01(open * 1.25f), clamp01(pickFlash));
         int layer =
                 StarlampDraw.saveLayerAlpha(
@@ -1304,12 +1374,11 @@ public final class StarlampOverlayRenderer {
         c.scale(popScale, popScale);
         c.translate(-cx, -cy);
 
-        CardColor[] suits = {CardColor.AMBER, CardColor.FROST, CardColor.CRIMSON, CardColor.PINE};
         float[] startAngles = {-90f, 0f, 90f, 180f};
 
         if (pickFlash > 0.01f && flashSector >= 0 && flashSector < 4) {
             float expand = 1f - pickFlash;
-            int flashCol = suits[flashSector].primary;
+            int flashCol = StarlampDial.suit(flashSector).primary;
             d.drawGlowCircle(
                     c,
                     cx,
@@ -1370,7 +1439,7 @@ public final class StarlampOverlayRenderer {
                         cx + ox,
                         cy + oy,
                         rad + 16f,
-                        StarlampDraw.withAlpha(suits[i].light, 0.24f * glowA),
+                        StarlampDraw.withAlpha(StarlampDial.suit(i).light, 0.24f * glowA),
                         0x00000000);
             }
             c.drawArc(
@@ -1381,7 +1450,7 @@ public final class StarlampOverlayRenderer {
                     startAngles[i] + 2.5f,
                     85f,
                     true,
-                    d.fill(suits[i].primary));
+                    d.fill(StarlampDial.suit(i).primary));
             int borderCol =
                     StarlampDraw.lerpColor(
                             StarlampDraw.ACCENT_GOLD, 0xFFFFFFFF, Math.max(ht, burst));
@@ -1395,15 +1464,41 @@ public final class StarlampOverlayRenderer {
                     true,
                     d.stroke(borderCol, 1.35f + 1.35f * Math.max(ht, burst)));
 
-            float sx = cx + ox + (float) Math.cos(midAng) * (rad * 0.56f);
-            float sy = cy + oy + (float) Math.sin(midAng) * (rad * 0.56f);
-            d.drawStarSparkle(
-                    c,
-                    sx,
-                    sy,
-                    6.2f + 2.6f * ht + 4.2f * burst,
-                    2.1f + 0.8f * ht + 1.1f * burst,
-                    StarlampDraw.lerpColor(0xCCFFF6E5, 0xFFFFFFFF, Math.max(ht, burst)));
+            float sx = cx + ox + (float) Math.cos(midAng) * rad * .61f;
+            float sy = cy + oy + (float) Math.sin(midAng) * rad * .61f;
+            int inner = StarlampDraw.lerpColor(StarlampDial.suit(i).deep, 0xFF101D35, .34f);
+            c.drawArc(
+                    cx + ox - rad + 4,
+                    cy + oy - rad + 4,
+                    cx + ox + rad - 4,
+                    cy + oy + rad - 4,
+                    startAngles[i] + 6,
+                    78,
+                    false,
+                    d.stroke(0x60FFF6E2, 1.15f));
+            if (counts != null && counts[i] != null) {
+                d.fillRRect(c, sx - 24, sy - 15, 48, 19, 5, StarlampDraw.withAlpha(inner, .82f));
+                d.drawTextCentered(
+                        c, StarlampDial.suit(i).zhName, sx, sy - 5.5f, 13, true, false, 0xFFFFFAE4);
+                d.drawTextCentered(c, counts[i], sx + .45f, sy + 12.8f, 12, true, false, inner);
+                d.drawTextCentered(c, counts[i], sx, sy + 12, 12, true, false, 0xFFFFFFFF);
+                StarlampMotionArt.star(
+                        c,
+                        d,
+                        cx + ox + (float) Math.cos(midAng) * rad * .865f,
+                        cy + oy + (float) Math.sin(midAng) * rad * .865f,
+                        3.3f + ht * 2,
+                        .89f,
+                        0xFFFFF3B8);
+            } else {
+                d.drawStarSparkle(
+                        c,
+                        sx,
+                        sy,
+                        6.2f + 2.6f * ht + 4.2f * burst,
+                        2.1f + .8f * ht + 1.1f * burst,
+                        0xFFFFF6E5);
+            }
         }
 
         // Artisan frosted-glass & champagne-brass center medallion
@@ -1448,14 +1543,28 @@ public final class StarlampOverlayRenderer {
             float cy,
             float rotationDeg,
             float openT) {
+        renderWheelJudgeCard(c, d, glass, cx, cy, rotationDeg, openT, 0);
+    }
+
+    public static void renderWheelJudgeCard(
+            Canvas c,
+            StarlampDraw d,
+            StarlampGlass glass,
+            float cx,
+            float cy,
+            float rotationDeg,
+            float openT,
+            float ratchet) {
         if (glass == null) {
             try (StarlampGlass fallback = new StarlampGlass()) {
-                renderWheelJudgeCardInternal(c, d, fallback, cx, cy, rotationDeg, openT);
+                renderWheelJudgeCardInternal(c, d, fallback, cx, cy, rotationDeg, openT, ratchet);
             }
             return;
         }
-        renderWheelJudgeCardInternal(c, d, glass, cx, cy, rotationDeg, openT);
+        renderWheelJudgeCardInternal(c, d, glass, cx, cy, rotationDeg, openT, ratchet);
     }
+
+    private static final String[] WHEEL_LABELS = {"+2", "+0", "+4", "+8"};
 
     private static void renderWheelJudgeCardInternal(
             Canvas c,
@@ -1464,7 +1573,8 @@ public final class StarlampOverlayRenderer {
             float cx,
             float cy,
             float rotationDeg,
-            float openT) {
+            float openT,
+            float ratchet) {
         float open = clamp01(openT);
         if (open <= 0.01f) return;
         float r = 114f;
@@ -1500,7 +1610,7 @@ public final class StarlampOverlayRenderer {
                 StarlampDraw.withAlpha(StarlampDraw.ACCENT_GOLD, 0.74f));
         c.drawCircle(cx, cy, r + 11f, d.stroke(0x4CE4C98E, 1.1f));
 
-        String[] labels = {"+2", "+0", "+4", "+8"};
+        String[] labels = WHEEL_LABELS;
         int[] cols = {
             CardColor.FROST.primary,
             CardColor.PINE.primary,
@@ -1530,6 +1640,15 @@ public final class StarlampOverlayRenderer {
                     true,
                     d.stroke(StarlampDraw.ACCENT_GOLD, 1.85f));
 
+            c.drawArc(
+                    cx - r + 5,
+                    cy - r + 5,
+                    cx + r - 5,
+                    cy + r - 5,
+                    sa + 3,
+                    84,
+                    false,
+                    d.stroke(0x60FFF6E2, .95f));
             float mid = (float) Math.toRadians(sa + 45f);
             float tx = cx + (float) Math.cos(mid) * (r * 0.56f);
             float ty = cy + (float) Math.sin(mid) * (r * 0.56f);
@@ -1552,6 +1671,9 @@ public final class StarlampOverlayRenderer {
         c.drawCircle(cx, cy, 19f, d.stroke(0x36E4C98E, 0.85f));
         d.drawIconStarlamp(c, cx, cy, 11.5f, StarlampDraw.ACCENT_ICE, 0xFFFFF8E6);
 
+        // The pointer flexes past a stud, then springs back before the result is read.
+        c.save();
+        StarlampDraw.rotateAround(c, -13 * ratchet * ratchet, cx, cy - r - 11.5f);
         // Refined shadowed top pointer needle with brass rivet
         try (PathBuilder pb = new PathBuilder()) {
             pb.moveTo(cx, cy - r + 15f);
@@ -1574,6 +1696,7 @@ public final class StarlampOverlayRenderer {
                 c.drawCircle(cx, cy - r - 11.5f, 3.0f, d.fill(StarlampDraw.ACCENT_GOLD));
             }
         }
+        c.restore();
 
         c.restore();
         c.restoreToCount(layer);
@@ -2160,9 +2283,7 @@ public final class StarlampOverlayRenderer {
     }
 
     /**
-     * Renders the local player's own frosted countdown ring right above the center of their fan
-     * hand (used during non-clickable buffers such as SKIPPED_HOLD, POST_DRAW_HOLD,
-     * TURN_PRE_DELAY).
+     * Passive state, with the same clock as action buttons and no clickable affordance.
      */
     public static void renderSelfCountdownBadge(
             Canvas c,
@@ -2173,24 +2294,27 @@ public final class StarlampOverlayRenderer {
             float progress,
             String caption,
             int accentArgb) {
-        float cx = viewportW * 0.50f;
-        float cy = viewportH - 278f;
-        if (glass != null) {
-            glass.drawFrostedCircle(
-                    c,
-                    cx,
-                    cy,
-                    18.5f,
-                    GlassPreset.HUD_PILL,
-                    0f,
-                    0f,
-                    StarlampDraw.withAlpha(accentArgb, 0.52f));
+        float x = viewportW * .5f;
+        float y = viewportH - 270f;
+        if (caption == null || caption.isEmpty()) {
+            drawSmallCountdownRing(c, d, x, y, 12, progress, accentArgb);
+            return;
         }
-        drawSmallCountdownRing(c, d, cx, cy, 14.0f, progress, accentArgb);
-        if (caption != null && !caption.isEmpty()) {
-            d.drawTextCenteredWithSoftGlow(
-                    c, caption, cx, cy + 30f, 12.5f, true, false, 0xFFF6F2E8, 0xCC060D16, 3.2f);
-        }
+        float half = 39 + d.measureText(caption, 15, true, false) * .5f;
+        d.fillChamfered(c, x - half, y - 19, 2 * half, 38, 11, 0xF2101D35);
+        d.strokeChamfered(
+                c,
+                x - half,
+                y - 19,
+                2 * half,
+                38,
+                11,
+                StarlampDraw.withAlpha(accentArgb, .80f),
+                1.1f);
+        drawSmallCountdownRing(c, d, x - half + 21, y, 10.5f, progress, accentArgb);
+        StarlampMotionArt.star(c, d, x - half + 21, y, 4.6f, .96f, accentArgb);
+        d.drawTextCentered(c, caption, x + 8, y, 15, true, false, 0xFFFFF4DC);
+        StarlampMotionArt.star(c, d, x + half - 15, y, 3.9f, .88f, accentArgb);
     }
 
     /** Small standalone silky clockwise filling countdown ring. */

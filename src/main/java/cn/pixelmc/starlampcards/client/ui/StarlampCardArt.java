@@ -55,11 +55,19 @@ public final class StarlampCardArt {
             float h,
             boolean playable,
             boolean hovered) {
-        float radius = Math.max(4f, w * 0.052f);
-        float border = Math.max(4.5f, w * 0.052f);
+        shadow(c, d, x, y, w, h, Math.max(4f, w * .052f), hovered);
+        face(c, d, card, chosenWildSuit, x, y, w, h, hovered);
+    }
 
-        c.save();
-
+    static void shadow(
+            Canvas c,
+            StarlampDraw d,
+            float x,
+            float y,
+            float w,
+            float h,
+            float radius,
+            boolean hovered) {
         // Drop shadow or warm diamond-gold hover halo
         if (hovered) {
             d.fillShadowRRect(c, x, y, w, h, radius, 0f, 10f, 16f, 0x66060C18);
@@ -68,7 +76,21 @@ public final class StarlampCardArt {
         } else {
             d.fillShadowRRect(c, x, y, w, h, radius, 0f, 6f, 10f, 0x55060C18);
         }
+    }
 
+    static void face(
+            Canvas c,
+            StarlampDraw d,
+            StarlampCard card,
+            CardColor chosenWildSuit,
+            float x,
+            float y,
+            float w,
+            float h,
+            boolean hovered) {
+        float radius = Math.max(4f, w * .052f);
+        float border = Math.max(4.5f, w * .052f);
+        c.save();
         // Outer luxury cream cotton-paper cardstock body
         d.fillLinearRRect(
                 c,

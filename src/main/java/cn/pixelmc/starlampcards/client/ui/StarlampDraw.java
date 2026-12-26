@@ -73,6 +73,61 @@ public final class StarlampDraw implements AutoCloseable {
     private final Typeface displayBold;
     private final Map<String, Font> fontCache = new HashMap<>();
     private final Paint paint = new Paint();
+    final StarlampHandImages handImages = new StarlampHandImages();
+    private Image foldingPage;
+
+    public void primeHand(java.util.List<cn.pixelmc.starlampcards.game.StarlampCard> cards) {
+        handImages.prepareNext(this, cards);
+    }
+
+    public void dropFoldingPage() {
+        if (foldingPage != null) foldingPage.close();
+        foldingPage = null;
+    }
+
+    public void clearTableImages() {
+        dropFoldingPage();
+        handImages.close();
+    }
+
+    /** Freeze the last lobby layout in its own context. Keep the world backdrop live while
+     * folding, without rasterizing new sizes of every label on each animation frame. */
+    public void foldLobby(
+            Canvas c, int w, int h, float t, java.util.function.Consumer<Canvas> painter) {
+        if (foldingPage == null) {
+            try (Surface owner = c.getSurface()) {
+                if (owner == null) return;
+                int width = owner.getWidth(), height = owner.getHeight();
+                try (Surface sheet = owner.makeSurface(width, height)) {
+                    if (sheet == null) return;
+                    Canvas paper = sheet.getCanvas();
+                    paper.clear(0);
+                    paper.scale((float) width / w, (float) height / h);
+                    painter.accept(paper);
+                    foldingPage = sheet.makeImageSnapshot();
+                }
+            }
+        }
+        if (foldingPage == null) return;
+        float scale = 1 - .65f * t;
+        Rect target =
+                Rect.makeXYWH(
+                        w * (1 - scale) * .5f,
+                        h * ((1 - scale) * .5f - .10f * t),
+                        w * scale,
+                        h * scale);
+        c.drawImageRect(
+                foldingPage,
+                Rect.makeWH(foldingPage.getWidth(), foldingPage.getHeight()),
+                target,
+                SamplingMode.LINEAR,
+                fill(withAlpha(0xFFFFFFFF, 1 - t)),
+                false);
+    }
+
+    public void setPixelScale(float density) {
+        handImages.resolution(density);
+    }
 
     public StarlampDraw() {
         this.uiRegular = pickTypeface(UI_FAMILIES, FontStyle.NORMAL);
@@ -828,6 +883,7 @@ public final class StarlampDraw implements AutoCloseable {
             f.close();
         }
         fontCache.clear();
+        clearTableImages();
         paint.close();
         shaper.close();
     }

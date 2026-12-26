@@ -10,10 +10,13 @@ import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.EntityRenderersEvent;
 import net.minecraftforge.client.event.RegisterClientReloadListenersEvent;
-import net.minecraftforge.client.event.RenderGuiOverlayEvent;
+import net.minecraftforge.client.event.RenderGuiEvent;
+import net.minecraftforge.client.event.RenderHandEvent;
 import net.minecraftforge.client.event.RenderHighlightEvent;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 
 /**
  * Client-only wiring for Starlamp Cards:
@@ -30,11 +33,27 @@ public final class StarlampClientSetup {
     private StarlampClientSetup() {}
 
     public static void register(IEventBus modBus) {
+        modBus.addListener(StarlampClientSetup::onClientSetup);
         modBus.addListener(StarlampClientSetup::onRegisterRenderers);
+        MinecraftForge.EVENT_BUS.addListener(StarlampClientSetup::onClientLogin);
         modBus.addListener(StarlampClientSetup::onRegisterReloadListeners);
-        MinecraftForge.EVENT_BUS.addListener(StarlampClientSetup::onRenderGuiOverlayPre);
+        MinecraftForge.EVENT_BUS.addListener(
+                EventPriority.HIGHEST, StarlampClientSetup::onRenderGuiPre);
+        MinecraftForge.EVENT_BUS.addListener(StarlampClientSetup::onRenderHand);
         MinecraftForge.EVENT_BUS.addListener(StarlampClientSetup::onRenderBlockHighlight);
         MinecraftForge.EVENT_BUS.addListener(StarlampClientSetup::onClientLogout);
+    }
+
+    private static void onRenderHand(RenderHandEvent event) {
+        if (Minecraft.getInstance().screen instanceof StarlampTableScreen) event.setCanceled(true);
+    }
+
+    private static void onClientSetup(FMLClientSetupEvent event) {
+        event.enqueueWork(StarlampSkijaBlitter::prime);
+    }
+
+    private static void onClientLogin(ClientPlayerNetworkEvent.LoggingIn event) {
+        StarlampSkijaBlitter.prime();
     }
 
     private static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
@@ -49,8 +68,9 @@ public final class StarlampClientSetup {
                 (ResourceManagerReloadListener) resourceManager -> StarlampSkinCache.clear());
     }
 
-    /** Cleanly hides hotbar, health, armor, XP, crosshair & chat like F1 during card matches. */
-    private static void onRenderGuiOverlayPre(RenderGuiOverlayEvent.Pre event) {
+    // Some health overlays draw during individual overlay callbacks, before cancellation.
+    // Skip the HUD pass only for our screen. Leave the player's F1 preference untouched.
+    private static void onRenderGuiPre(RenderGuiEvent.Pre event) {
         if (Minecraft.getInstance().screen instanceof StarlampTableScreen) {
             event.setCanceled(true);
         }
@@ -64,6 +84,7 @@ public final class StarlampClientSetup {
     }
 
     private static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+        StarlampSkijaBlitter.discardIdle();
         StarlampClientState.clearLocal();
         StarlampSkinCache.clear();
     }

@@ -2,12 +2,16 @@
 package cn.pixelmc.starlampcards.client.render;
 
 import cn.pixelmc.starlampcards.block.StarlampCardTableBlockEntity;
+import cn.pixelmc.starlampcards.client.StarlampTableScreen;
+import cn.pixelmc.starlampcards.client.ui.StarlampDeal;
 import cn.pixelmc.starlampcards.entity.StarlampSeatEntity;
+import cn.pixelmc.starlampcards.client.ui.StarlampLanding;
 import cn.pixelmc.starlampcards.game.StarlampCard;
 import cn.pixelmc.starlampcards.game.StarlampCard.CardColor;
 import cn.pixelmc.starlampcards.game.StarlampMatchEngine;
 import cn.pixelmc.starlampcards.game.StarlampMatchEngine.MatchPhase;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
@@ -75,7 +79,7 @@ public final class StarlampCardTableRenderer
     private static final int ACTION_WIN = 3;
 
     // Flying card animation durations (seconds)
-    private static final float PLAY_FLIGHT_SEC = 0.38f;
+    private static final float PLAY_FLIGHT_SEC = StarlampLanding.PLAY_FLIGHT_SECONDS;
     private static final float DRAW_FLIGHT_SEC = 0.35f;
     private static final float PLAY_SWING_SEC = 0.42f;
     private static final float DRAW_REACH_SEC = 0.34f;
@@ -109,10 +113,33 @@ public final class StarlampCardTableRenderer
         MatchPhase phase = be.getClientPhase();
         int activeSeat = be.getClientActiveSeat();
         float facingDeg = computeFacingDegreesTowardLocalViewer(be);
+        float deal = be.clientDealSeconds(nowNs);
+        if (deal >= 0 && StarlampTableScreen.reducedMotion()) deal = -1;
+        boolean viewerThrow =
+                Minecraft.getInstance().screen instanceof StarlampTableScreen table
+                        && table.carryingCard(be.getBlockPos(), be.getClientLastActionSeat());
         int discardLayers = Math.min(3, Math.max(0, be.getClientDiscardCount() - 1));
 
         // Poll action telemetry and update flights + AI pose smoothing
-        state.pollActions(be, facingDeg, discardLayers);
+        StarlampTableScreen open =
+                Minecraft.getInstance().screen instanceof StarlampTableScreen current
+                                && Minecraft.getInstance().options.getCameraType().isFirstPerson()
+                        ? current
+                        : null;
+        int hiddenSeat = open == null ? -1 : open.localSeat(be.getBlockPos());
+        if (hiddenSeat >= 0) {
+            open.projection()
+                    .sample(
+                            RenderSystem.getProjectionMatrix(),
+                            poseStack.last().pose(),
+                            DRAW_TRAY_X,
+                            DRAW_TRAY_Y,
+                            DRAW_TRAY_Z,
+                            TABLE_TOP_Y + discardLayers * .0045f + .008f,
+                            .5f + seatDirX(hiddenSeat) * CARD_HALF_H,
+                            .5f + seatDirZ(hiddenSeat) * CARD_HALF_H);
+        }
+        state.pollActions(be, facingDeg, discardLayers, viewerThrow, hiddenSeat);
         state.updateAnimations(be, phase, activeSeat, dt);
 
         // 1. Render all seated 3D Winter-Station AI companions (visible in LOBBY, match, and
@@ -127,10 +154,11 @@ public final class StarlampCardTableRenderer
             return;
         }
 
-        // 2. Render 3D mini card-back hand fans for every occupied seat with remaining cards
+        // The local first-person hand already lives in the interactive HUD. Keep the backs
+        // present for other seats, spectators and third-person views.
         ResourceLocation backLoc = StarlampCardTextureCache.getCardTexture(null, null);
         for (int i = 0; i < StarlampMatchEngine.MAX_SEATS; i++) {
-            if (be.isClientSeatOccupied(i)) {
+            if (i != hiddenSeat && be.isClientSeatOccupied(i)) {
                 int cardCount = be.getClientSeatCardCount(i);
                 if (cardCount > 0) {
                     renderSeatHandFan(
@@ -138,6 +166,7 @@ public final class StarlampCardTableRenderer
                             be.isClientSeatAi(i),
                             cardCount,
                             state.turnLean[i],
+                            deal,
                             backLoc,
                             poseStack,
                             bufferSource,
@@ -149,14 +178,18 @@ public final class StarlampCardTableRenderer
         // 3. Render central discard pile (holding previous top card while a PLAY_CARD is still
         // mid-air)
         StarlampCard displayTop =
-                state.hasActivePlayFlight() && state.settledTopCard != null
+                (viewerThrow || state.hasActivePlayFlight()) && state.settledTopCard != null
                         ? state.settledTopCard
                         : be.getClientTopDiscard();
         CardColor displayWild =
-                state.hasActivePlayFlight() && state.settledTopCard != null
+                (viewerThrow || state.hasActivePlayFlight()) && state.settledTopCard != null
                         ? state.settledTopWild
                         : be.getClientTopWildColor();
-        if (displayTop != null) {
+        if (deal >= 0 && deal < StarlampDeal.LAND && displayTop != null) {
+            if (deal >= StarlampDeal.FLIP)
+                renderOpeningCard(
+                        displayTop, deal, facingDeg, backLoc, poseStack, bufferSource, packedLight);
+        } else if (displayTop != null) {
             renderDiscardPile(
                     displayTop,
                     displayWild,
@@ -231,6 +264,7 @@ public final class StarlampCardTableRenderer
             boolean isAi,
             int cardCount,
             float turnLean,
+            float deal,
             ResourceLocation backLoc,
             PoseStack poseStack,
             MultiBufferSource bufferSource,
@@ -252,7 +286,13 @@ public final class StarlampCardTableRenderer
         float xStep = shown <= 1 ? 0.0f : Math.min(0.034f, 0.19f / (shown - 1));
         float mid = (shown - 1) * 0.5f;
 
+        float localDeal = deal - .036f * seatIndex;
+        int landed = shown;
         for (int idx = 0; idx < shown; idx++) {
+            if (deal >= 0 && StarlampDeal.card(localDeal, idx) < 1) {
+                landed = idx;
+                break;
+            }
             float offset = idx - mid;
             float norm = shown <= 1 ? 0.0f : (offset / mid);
             float cardRollDeg = -norm * (totalSpreadDeg * 0.5f);
@@ -277,6 +317,71 @@ public final class StarlampCardTableRenderer
         }
 
         poseStack.popPose();
+        if (landed >= shown) return;
+
+        // In-flight cards leave the actual tray in table coordinates, then meet the
+        // precise fan transform above. Only a card back is ever sent to this path.
+        float tilt = isAi ? 16 : 24;
+        float cosT = Mth.cos(tilt * Mth.DEG_TO_RAD), sinT = Mth.sin(tilt * Mth.DEG_TO_RAD);
+        float cosY = Mth.cos(seatRotY * Mth.DEG_TO_RAD), sinY = Mth.sin(seatRotY * Mth.DEG_TO_RAD);
+        for (int idx = landed; idx < shown; idx++) {
+            float p = StarlampDeal.card(localDeal, idx);
+            if (p <= 0) break;
+            float ease = p * p * (3 - 2 * p);
+            float lift = 4 * p * (1 - p);
+            float norm = shown <= 1 ? 0 : (idx - mid) / mid;
+            float cardX = (idx - mid) * xStep;
+            float cardY = -norm * norm * .018f;
+            float cardZ = idx * .0024f;
+            float tz = cardY * sinT + cardZ * cosT;
+            float ex = sx + cardX * cosY + tz * sinY;
+            float ey = fanY + cardY * cosT - cardZ * sinT;
+            float ez = sz - cardX * sinY + tz * cosY;
+            poseStack.pushPose();
+            poseStack.translate(
+                    Mth.lerp(ease, DRAW_TRAY_X, ex),
+                    Mth.lerp(ease, DRAW_TRAY_Y, ey) + .21f * lift,
+                    Mth.lerp(ease, DRAW_TRAY_Z, ez));
+            poseStack.mulPose(
+                    Axis.YP.rotationDegrees(lerpAngleDeg(ease, DRAW_TRAY_YAW_DEG, seatRotY)));
+            poseStack.mulPose(Axis.XP.rotationDegrees(tilt * ease));
+            poseStack.mulPose(
+                    Axis.ZP.rotationDegrees(-norm * totalSpreadDeg * .5f * ease - 12 * lift));
+            poseStack.mulPose(Axis.XP.rotationDegrees(90 * ease));
+            drawDoubleSidedCardQuad(
+                    poseStack,
+                    bufferSource,
+                    backLoc,
+                    backLoc,
+                    MINI_HALF_W,
+                    MINI_HALF_H,
+                    packedLight);
+            poseStack.popPose();
+        }
+    }
+
+    private static void renderOpeningCard(
+            StarlampCard card,
+            float sec,
+            float facing,
+            ResourceLocation back,
+            PoseStack pose,
+            MultiBufferSource source,
+            int light) {
+        float t = (sec - StarlampDeal.FLIP) / (StarlampDeal.LAND - StarlampDeal.FLIP);
+        float p = t * t * (3 - 2 * t), lift = 4 * t * (1 - t);
+        ResourceLocation face = StarlampCardTextureCache.getCardTexture(card, null);
+        pose.pushPose();
+        pose.translate(
+                Mth.lerp(p, DRAW_TRAY_X, .5f),
+                Mth.lerp(p, DRAW_TRAY_Y, TABLE_TOP_Y + .005f) + lift * .34f,
+                Mth.lerp(p, DRAW_TRAY_Z, .5f));
+        pose.mulPose(Axis.YP.rotationDegrees(lerpAngleDeg(p, DRAW_TRAY_YAW_DEG, facing)));
+        pose.mulPose(Axis.ZP.rotationDegrees(180 * (1 - p)));
+        float scale = .43f + .57f * p;
+        pose.scale(scale, scale, scale);
+        drawDoubleSidedCardQuad(pose, source, face, back, CARD_HALF_W, CARD_HALF_H, light);
+        pose.popPose();
     }
 
     private static void renderDiscardPile(
@@ -649,7 +754,12 @@ public final class StarlampCardTableRenderer
             return false;
         }
 
-        void pollActions(StarlampCardTableBlockEntity be, float facingDeg, int discardLayers) {
+        void pollActions(
+                StarlampCardTableBlockEntity be,
+                float facingDeg,
+                int discardLayers,
+                boolean viewerThrow,
+                int hiddenSeat) {
             int seq = be.getClientLastActionSeq();
             if (lastSeenSeq < 0) {
                 lastSeenSeq = seq;
@@ -658,7 +768,7 @@ public final class StarlampCardTableRenderer
                 return;
             }
             if (seq == lastSeenSeq) {
-                if (!hasActivePlayFlight()) {
+                if (!viewerThrow && !hasActivePlayFlight()) {
                     settledTopCard = be.getClientTopDiscard();
                     settledTopWild = be.getClientTopWildColor();
                 }
@@ -670,7 +780,18 @@ public final class StarlampCardTableRenderer
             int seat = be.getClientLastActionSeat();
             StarlampCard actionCard = be.getClientLastActionCard();
 
-            if (type == ACTION_PLAY_CARD && seat >= 0 && seat < StarlampMatchEngine.MAX_SEATS) {
+            // The local cursor already carries this face down to the felt. Other views
+            // retain the full 3D throw and never see another player's hand.
+            boolean play = type == ACTION_PLAY_CARD || type == ACTION_WIN;
+            if (play && viewerThrow) return;
+            if (play && seat >= 0 && seat == hiddenSeat) {
+                // A slow reply may arrive after the local throw has landed.
+                // Install the acknowledged face without starting a second flight.
+                settledTopCard = be.getClientTopDiscard();
+                settledTopWild = be.getClientTopWildColor();
+                return;
+            }
+            if (play && seat >= 0 && seat < StarlampMatchEngine.MAX_SEATS) {
                 playSwingTimer[seat] = PLAY_SWING_SEC;
                 boolean isAi = be.isClientSeatAi(seat);
                 float startR = isAi ? 0.84f : 0.76f;
@@ -701,6 +822,7 @@ public final class StarlampCardTableRenderer
                                 0.48f,
                                 1.0f));
             } else if (type == ACTION_DRAW_CARD
+                    && seat != hiddenSeat
                     && seat >= 0
                     && seat < StarlampMatchEngine.MAX_SEATS) {
                 drawReachTimer[seat] = DRAW_REACH_SEC;

@@ -50,6 +50,15 @@ public final class StarlampMatchEngine {
     public static final int PRE_WHEEL_BUFFER_TICKS = 48;
     public static final int PRE_STARTIDE_BUFFER_TICKS = 48;
     public static final int TURN_PRE_BUFFER_TICKS = 18;
+    public static final int OPENING_DEAL_TICKS = 62;
+
+    public static boolean openingDeal(MatchPhase phase, BufferKind kind, int round, int duration) {
+        return phase == MatchPhase.ACTION_BUFFER
+                && kind == BufferKind.TURN_PRE_DELAY
+                && round == 1
+                && duration == OPENING_DEAL_TICKS;
+    }
+
     public static final int AI_BUFFER_TICKS = 34;
     public static final int WHEEL_SPIN_TICKS = 68;
     public static final int STARTIDE_SPIN_TICKS = 64;
@@ -477,7 +486,12 @@ public final class StarlampMatchEngine {
         }
         clearActionTelemetry();
         emitSound(SoundCue.CARD_PLAY);
-        beginTurnFor(randomOccupiedSeat(playerCount));
+        // Use the existing non-interactive buffer on the wire. Finish the public deal before
+        // showing a playable hand or starting a no-moves countdown, including for an AI opener.
+        activeSeat = randomOccupiedSeat(playerCount);
+        autoDrawPending = false;
+        aiThinkTicks = 0;
+        enterInteractiveBuffer(BufferKind.TURN_PRE_DELAY, OPENING_DEAL_TICKS);
         return true;
     }
 
@@ -613,7 +627,7 @@ public final class StarlampMatchEngine {
                 emitToast(
                         TOAST_SKIP,
                         card.color().primary,
-                        seats[skippedSeat].name + " 被禁手跳过",
+                        seats[skippedSeat].name + " 本轮跳过",
                         "由 " + seat.name + " 打出跳过牌");
                 enterHoldBuffer(BufferKind.SKIPPED_HOLD, SKIPPED_HOLD_TICKS, afterSkipped);
             }
@@ -785,6 +799,7 @@ public final class StarlampMatchEngine {
     }
 
     private void resolveActionBuffer() {
+        boolean opening = openingDeal(phase, bufferKind, totalRounds, phaseTotalTicks);
         BufferKind resolved = this.bufferKind;
         int nextSeat = this.bufferedNextSeat;
         this.bufferKind = BufferKind.NONE;
@@ -797,7 +812,9 @@ public final class StarlampMatchEngine {
                 totalRounds++;
                 beginTurnFor(nextSeat >= 0 ? nextSeat : nextOccupiedSeat(activeSeat, 1));
             }
-            case TURN_PRE_DELAY -> startActivePlayTurn(activeSeat);
+            case TURN_PRE_DELAY -> {
+                if (!opening || !beginDrawIfBlocked(activeSeat)) startActivePlayTurn(activeSeat);
+            }
             case PRE_DRAW -> executeAutoDrawAndSkip();
             case PRE_WHEEL -> {
                 phase = MatchPhase.WHEEL_SPIN;
@@ -842,6 +859,12 @@ public final class StarlampMatchEngine {
     }
 
     private void enterNormalTurnPlayableCheck(int seatIndex) {
+        if (!beginDrawIfBlocked(seatIndex)) {
+            enterInteractiveBuffer(BufferKind.TURN_PRE_DELAY, TURN_PRE_BUFFER_TICKS);
+        }
+    }
+
+    private boolean beginDrawIfBlocked(int seatIndex) {
         Seat s = seats[seatIndex];
         boolean hasAnyPlayable = false;
         for (StarlampCard c : s.hand) {
@@ -860,10 +883,9 @@ public final class StarlampMatchEngine {
                     drawCount >= 2 ? 0xFFD99A2E : 0xFF9AB6B9,
                     s.name + (drawCount >= 2 ? (" 即将补牌 +" + drawCount) : " 无牌可出 · 即将摸牌"),
                     s.isAi ? "等待读秒自动补牌并跳过" : "点击按钮立即摸牌，或等待读秒自动执行");
-            return;
+            return true;
         }
-        // Brief rhythmic pause before each player starts their play phase
-        enterInteractiveBuffer(BufferKind.TURN_PRE_DELAY, TURN_PRE_BUFFER_TICKS);
+        return false;
     }
 
     private void startActivePlayTurn(int seatIndex) {
@@ -1020,8 +1042,7 @@ public final class StarlampMatchEngine {
                         && winnerObj.playerUuid != null
                         && matchInitialHumans.contains(winnerObj.playerUuid)
                         && !matchAbandonedHumans.contains(winnerObj.playerUuid);
-        boolean qualified =
-                winnerIsReal && matchInitialHumans.size() >= 2 && finishingHumans >= 2;
+        boolean qualified = winnerIsReal && matchInitialHumans.size() >= 2 && finishingHumans >= 2;
         this.pendingOutcome =
                 new MatchOutcome(
                         matchId,
@@ -1097,7 +1118,8 @@ public final class StarlampMatchEngine {
     }
 
     private int randomOccupiedSeat(int playerCount) {
-        // Draw among occupied seats directly. Walking forward from an empty seat biases its neighbor.
+        // Draw among occupied seats directly. Walking forward from an empty seat biases its
+        // neighbor.
         int pick = rng.nextInt(playerCount);
         for (Seat seat : seats) {
             if (!seat.occupied) continue;

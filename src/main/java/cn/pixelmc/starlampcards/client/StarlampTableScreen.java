@@ -1,9 +1,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package cn.pixelmc.starlampcards.client;
 
+import cn.pixelmc.starlampcards.client.ui.StarlampDeal;
+import cn.pixelmc.starlampcards.client.ui.StarlampDial;
 import cn.pixelmc.starlampcards.client.ui.StarlampDraw;
+import cn.pixelmc.starlampcards.client.ui.StarlampFan;
+import cn.pixelmc.starlampcards.client.ui.StarlampFinale;
 import cn.pixelmc.starlampcards.client.ui.StarlampFolioRenderer;
 import cn.pixelmc.starlampcards.client.ui.StarlampGlass;
+import cn.pixelmc.starlampcards.client.ui.StarlampInteraction;
+import cn.pixelmc.starlampcards.client.ui.StarlampLanding;
+import cn.pixelmc.starlampcards.client.ui.StarlampMotionArt;
 import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer;
 import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer.AvatarKind;
 import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer.BubbleVisual;
@@ -17,6 +24,8 @@ import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer.RenderedHandCa
 import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer.ResultAnimState;
 import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer.ResultEntry;
 import cn.pixelmc.starlampcards.client.ui.StarlampOverlayRenderer.ToastCardState;
+import cn.pixelmc.starlampcards.client.ui.StarlampTableProjection;
+import cn.pixelmc.starlampcards.client.ui.StarlampTurnSignal;
 import cn.pixelmc.starlampcards.entity.StarlampSeatEntity;
 import cn.pixelmc.starlampcards.game.StarlampCard;
 import cn.pixelmc.starlampcards.game.StarlampCard.CardColor;
@@ -68,16 +77,14 @@ public final class StarlampTableScreen extends Screen {
     private static final float FOLIO_W = StarlampOverlayRenderer.FOLIO_W;
     private static final float FOLIO_H = StarlampOverlayRenderer.FOLIO_H;
     private static final float TARGET_CAMERA_PITCH = 35.0f;
-    private static final float PLAY_RELEASE_THRESHOLD_Y = VIRTUAL_H * 0.62f;
     private static final float DRAG_ACTIVATE_DIST = 5.0f;
-    private static final float DRAG_MIN_PLAY_TRAVEL = 24.0f;
     private static final long SEAT_ACTION_COOLDOWN_MS = 220L;
 
     private static final String[] SEAT_SHORT = {"北", "东", "南", "西"};
     private static final String[] SEAT_TITLE = {"北席", "东席", "南席", "西席"};
 
     private final BlockPos tablePos;
-    private final StarlampSkijaBlitter blitter = new StarlampSkijaBlitter();
+    private StarlampSkijaBlitter blitter;
 
     private int virtualW = 1672;
     private float lastMouseVx = 836f;
@@ -87,6 +94,9 @@ public final class StarlampTableScreen extends Screen {
 
     // Camera alignment state
     private boolean cameraSnapped = false;
+    private boolean sawSeat;
+    private int mountWaitTicks;
+    private static final int MOUNT_GRACE_TICKS = 40;
 
     // Phase & modal transition animations
     private MatchPhase prevPhase = null;
@@ -94,6 +104,9 @@ public final class StarlampTableScreen extends Screen {
     private float scrimAlpha = 0f;
     private float hudEnterAlpha = 0f;
     private float resultElapsed = 0f;
+    private String durationLabel = "";
+    private boolean rematchPending;
+    private double rematchAt;
 
     // Lobby animation & hover state
     private final float[] lobbySeatBtnHover = new float[4];
@@ -142,9 +155,7 @@ public final class StarlampTableScreen extends Screen {
     private int colorPickFlashSector = -1;
     private float wheelJudgeOpenT = 0f;
     private float starTideOpenT = 0f;
-    private float lastWheelAngleDeg = -22f;
-    private float lastStarTideAngleDeg = 0f;
-    private int lastWheelTickBucket = -1;
+    private final StarlampDial dial = new StarlampDial();
 
     // Floating interactive confirm button & spatial active-opponent tag animation state
     private float confirmBtnOpenT = 0f;
@@ -162,6 +173,7 @@ public final class StarlampTableScreen extends Screen {
     private final List<FlyingCardAnim> flyingCards = new ArrayList<>();
     private List<StarlampCard> lastSyncedHand = List.of();
     private int hoveredCardIndex = -1;
+    private final StarlampFan fan = new StarlampFan();
     private int dragIndex = -1;
     private StarlampCard dragCard = null;
     private boolean dragActive = false;
@@ -176,16 +188,59 @@ public final class StarlampTableScreen extends Screen {
     private float playZoneGlow = 0f;
     private float rejectHintAlpha = 0f;
     private String rejectHintText = "";
-    private int pendingPlayEventSeq = -1;
-    private int pendingPlayIndex = -1;
+    private double impactAt = Double.POSITIVE_INFINITY;
+
+    private float remainingFlight() {
+        if (flyingCards.isEmpty()) return 0;
+        FlyingCardAnim card = flyingCards.get(flyingCards.size() - 1);
+        return Math.max(0, card.duration - card.elapsed);
+    }
+
+    // The throw plays on release. A table tap belongs at the end of the confirmed flight.
+    // Screen-local timing makes leaving the table cancel the pending tap automatically.
+    void scheduleLandingSound(boolean ownPlay) {
+        float delay = ownPlay ? remainingFlight() : StarlampLanding.PLAY_FLIGHT_SECONDS;
+        impactAt = timeSeconds() + Math.max(0, delay - .045f);
+    }
+
+    private final StarlampLanding landing = new StarlampLanding();
+    private final StarlampInteraction input = new StarlampInteraction();
+    private final StarlampTurnSignal lamp = new StarlampTurnSignal();
+    private final StarlampTableProjection projection = new StarlampTableProjection();
+
+    public StarlampTableProjection projection() {
+        return projection;
+    }
+
+    private boolean reduced;
+    private float opening = -1;
+    private int dealSound = -1;
+    private List<CompassSeat> frameSeats = List.of();
+    private List<LobbySeat> closingLobby = List.of();
+    private LobbyAnimState closingLobbyState;
+
+    public static boolean reducedMotion() {
+        return Minecraft.getInstance().options.screenEffectScale().get() <= .01
+                || Minecraft.getInstance().options.hideLightningFlash().get();
+    }
+
+    public boolean carryingCard(BlockPos pos, int seat) {
+        return seat >= 0 && localSeat(pos) == seat && !flyingCards.isEmpty();
+    }
+
+    private float lampOpacity = 1f;
+    private double leaveArmedUntil;
+    private int acceptedIndex = -1;
+
+    private static double timeSeconds() {
+        return System.nanoTime() * 1.e-9;
+    }
 
     private boolean leavingExplicitly = false;
 
     // Top-right slide-in state feedback toasts
     private final List<LiveToast> activeToasts = new ArrayList<>();
     private int lastSeenToastSeq = -1;
-    private int lastTurnToastSeat = -1;
-    private MatchPhase lastTurnToastPhase = MatchPhase.LOBBY;
 
     private static final class LiveToast {
         final int kind;
@@ -214,6 +269,9 @@ public final class StarlampTableScreen extends Screen {
         float alpha;
         float hoverT;
         float playReady;
+        float playable;
+        float wave;
+        float flip = 1f;
         float dealDelay;
         float shakeTime;
         boolean newlyDealt;
@@ -247,7 +305,8 @@ public final class StarlampTableScreen extends Screen {
         final float startAngle;
         final float startScale;
         float elapsed;
-        final float duration = 0.32f;
+        final float duration;
+        final float drift;
 
         FlyingCardAnim(
                 StarlampCard card,
@@ -256,7 +315,11 @@ public final class StarlampTableScreen extends Screen {
                 float targetX,
                 float targetY,
                 float startAngle,
-                float startScale) {
+                float startScale,
+                float velocity,
+                boolean reduced) {
+            drift = reduced ? 0 : Mth.clamp(velocity * .028f, -42, 42);
+            duration = reduced ? .13f : .28f + Math.min(.09f, Math.abs(targetX - startX) * .0002f);
             this.card = card;
             this.startX = startX;
             this.startY = startY;
@@ -282,6 +345,7 @@ public final class StarlampTableScreen extends Screen {
     @Override
     protected void init() {
         super.init();
+        if (blitter == null) blitter = StarlampSkijaBlitter.acquire();
         TableSnapshot snap = StarlampClientState.snapshot();
         if (snap != null && snap.tablePos().equals(tablePos)) {
             alignSeatedCamera(snap, 1f, true);
@@ -297,15 +361,40 @@ public final class StarlampTableScreen extends Screen {
     public void tick() {
         super.tick();
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || !(mc.player.getVehicle() instanceof StarlampSeatEntity)) {
+        TableSnapshot snap = StarlampClientState.snapshot();
+        if (mc.player == null || snap == null || !shows(snap.tablePos()) || snap.viewerSeat() < 0) {
             mc.setScreen(null);
+            return;
         }
+        // The custom open packet can precede vanilla's passenger packet, even on localhost.
+        // Once attached, close immediately on loss rather than leaving a stale UI on screen.
+        if (mc.player.getVehicle() instanceof StarlampSeatEntity seat
+                && tablePos.equals(seat.getTablePos())
+                && seat.getSeatIndex() == snap.viewerSeat()) {
+            sawSeat = true;
+        } else if (sawSeat) {
+            mc.setScreen(null);
+        } else if (++mountWaitTicks >= MOUNT_GRACE_TICKS) {
+            onClose();
+        }
+    }
+
+    public boolean shows(BlockPos pos) {
+        return tablePos.equals(pos);
+    }
+
+    public int localSeat(BlockPos pos) {
+        TableSnapshot view = StarlampClientState.snapshot();
+        return shows(pos) && view != null && shows(view.tablePos()) ? view.viewerSeat() : -1;
     }
 
     @Override
     public void removed() {
         cancelDrag();
-        blitter.close();
+        if (blitter != null) {
+            blitter.park();
+            blitter = null;
+        }
         super.removed();
     }
 
@@ -322,6 +411,27 @@ public final class StarlampTableScreen extends Screen {
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (dragIndex >= 0) {
+                cancelDrag();
+                return true;
+            }
+            if (bubbleMenuOpen) {
+                bubbleMenuOpen = false;
+                return true;
+            }
+            TableSnapshot snap = StarlampClientState.snapshot();
+            if (snap != null
+                    && snap.phase() != MatchPhase.LOBBY
+                    && snap.phase() != MatchPhase.FINISHED
+                    && timeSeconds() >= leaveArmedUntil) {
+                leaveArmedUntil = timeSeconds() + 2.2;
+                pushToast(
+                        StarlampMatchEngine.TOAST_TURN,
+                        StarlampOverlayRenderer.GOLD_BRIGHT,
+                        "再按一次 Esc 离桌",
+                        "离桌后将由 AI 接手");
+                return true;
+            }
             onClose();
             return true;
         }
@@ -368,7 +478,9 @@ public final class StarlampTableScreen extends Screen {
     }
 
     private float toFolioLocalY(float vy) {
-        return (vy - VIRTUAL_H * 0.5f) / computeFolioScale() + FOLIO_H * 0.5f;
+        return (vy - VIRTUAL_H * 0.5f) / computeFolioScale()
+                + FOLIO_H * 0.5f
+                - StarlampFolioRenderer.entranceOffset(modalEnterT);
     }
 
     // =========================================================================
@@ -442,6 +554,7 @@ public final class StarlampTableScreen extends Screen {
         lastMouseVx = vx;
         lastMouseVy = vy;
 
+        reduced = reducedMotion();
         alignSeatedCamera(snap, dt, false);
         stepAnimations(snap, vx, vy, dt);
 
@@ -462,46 +575,127 @@ public final class StarlampTableScreen extends Screen {
         MatchPhase phase = snap.phase();
         boolean isModalPhase = (phase == MatchPhase.LOBBY || phase == MatchPhase.FINISHED);
 
+        float pitch = dial.update(snap, StarlampClientState.phaseElapsedMs(), dt, reduced);
+        if (pitch > 0) StarlampClientState.playWheelTick(Minecraft.getInstance(), pitch);
+        boolean dealing =
+                StarlampMatchEngine.openingDeal(
+                        phase, snap.bufferKind(), snap.totalRounds(), snap.phaseTotalTicks());
+        opening = dealing ? StarlampClientState.phaseElapsedMs() * .001f : -1;
+        if (!dealing) dealSound = -1;
+        if (opening < 0 || opening > .39f || reduced) {
+            closingLobby = List.of();
+            closingLobbyState = null;
+        }
+        if (dealing && opening >= StarlampDeal.FIRST_CARD) {
+            int n = (int) ((opening - StarlampDeal.FIRST_CARD) / StarlampDeal.INTERVAL);
+            if (n > dealSound && n < StarlampMatchEngine.STARTING_HAND_SIZE) {
+                dealSound = n;
+                if (!reduced || n == 0)
+                    StarlampClientState.playDeal(Minecraft.getInstance(), .94f + .025f * n);
+            }
+        }
         // Phase transitions
         if (phase != prevPhase) {
             boolean wasModal =
                     (prevPhase == null
                             || prevPhase == MatchPhase.LOBBY
                             || prevPhase == MatchPhase.FINISHED);
+            if (isModalPhase || wasModal) {
+                bubbleMenuOpen = false;
+                bubbleMenuOpenT = 0;
+                confirmBtnOpenT = wheelJudgeOpenT = starTideOpenT = colorWheelOpenT = 0;
+                spatialTagRelOffset = -1;
+                spatialTagAlpha = 0;
+                colorPickFlashSector = -1;
+                speechBubbles.clear();
+                lastActiveWorldSeat = -1;
+                java.util.Arrays.fill(seatActiveT, 0);
+                dirBlendInit = suitColorInit = false;
+            }
             if (isModalPhase) {
                 modalEnterT = 0f;
                 cancelDrag();
                 bubbleMenuOpen = false;
                 if (phase == MatchPhase.FINISHED) {
-                    resultElapsed = 0f;
+                    resultElapsed = reduced || wasModal ? 3f : 0;
+                    int secs = snap.elapsedSeconds();
+                    durationLabel = String.format("%02d:%02d", secs / 60, secs % 60);
+                    rematchPending = false;
+                    if (input.hidden() >= 0 && input.hidden() < handAnims.size()) {
+                        handAnims.get(input.hidden()).alpha = 0;
+                    }
                 }
             } else if (wasModal) {
                 hudEnterAlpha = 0f;
                 hasCompassRingAngle = false;
                 prevActivePlaqueSeat = null;
                 plaqueSwapT = 1f;
+                flyingCards.clear();
+                hoveredCardIndex = -1;
                 syncHandVisuals(snap.ownHand(), true);
             }
             if (phase == MatchPhase.CHOOSING_COLOR) {
                 colorWheelOpenT = 0f;
+                bubbleMenuOpen = false;
+                java.util.Arrays.fill(colorSectorHoverT, 0);
+                colorPickFlashSector = -1;
                 cancelDrag();
             }
             if (phase == MatchPhase.WHEEL_SPIN) {
                 wheelJudgeOpenT = 0f;
-                lastWheelTickBucket = -1;
             }
             if (phase == MatchPhase.STARTIDE_SPIN) {
                 starTideOpenT = 0f;
-                lastWheelTickBucket = -1;
             }
             prevPhase = phase;
         }
 
-        // Release pending play hide lock once server snapshot advances
-        if (pendingPlayEventSeq >= 0 && snap.eventSequence() != pendingPlayEventSeq) {
-            pendingPlayEventSeq = -1;
-            pendingPlayIndex = -1;
+        double now = timeSeconds();
+        if (isModalPhase) impactAt = Double.POSITIVE_INFINITY;
+        if (now >= impactAt) {
+            StarlampClientState.playSoundCue(
+                    Minecraft.getInstance(), StarlampMatchEngine.SoundCue.CARD_PLAY);
+            impactAt = Double.POSITIVE_INFINITY;
         }
+        landing.update(snap, dt, Math.max(0, remainingFlight() - dt), reduced);
+        int sentIndex = input.hidden();
+        int restored = input.update(snap, now);
+        acceptedIndex =
+                sentIndex >= 0
+                                && !input.pending()
+                                && restored < 0
+                                && snap.ownHand().size() < handAnims.size()
+                        ? sentIndex
+                        : -1;
+        if (restored >= 0 && restored < handAnims.size()) {
+            handAnims.get(restored).shakeTime = reduced ? 0 : .34f;
+            pushToast(
+                    StarlampMatchEngine.TOAST_TURN,
+                    StarlampOverlayRenderer.GOLD_BRIGHT,
+                    "尚未收到出牌确认",
+                    "请稍后再试");
+        }
+        if (dragIndex >= 0
+                && (phase != MatchPhase.PLAYING_TURN
+                        || snap.activeSeat() != snap.viewerSeat()
+                        || !sameCardSequence(lastSyncedHand, snap.ownHand()))) cancelDrag();
+        StarlampTurnSignal.Cue cue =
+                lamp.update(
+                        phase,
+                        snap.totalRounds(),
+                        snap.activeSeat(),
+                        snap.viewerSeat(),
+                        snap.ownPlayableMask(),
+                        snap.pendingDrawStack(),
+                        now);
+        if (cue != StarlampTurnSignal.Cue.NONE) {
+            StarlampClientState.playTurnYours(
+                    Minecraft.getInstance(), cue == StarlampTurnSignal.Cue.REMINDER);
+        }
+        if (cue == StarlampTurnSignal.Cue.YOUR_TURN) lampOpacity = 1;
+        lampOpacity =
+                moveTowardSmooth(lampOpacity, (dragActive || input.pending()) ? 0 : 1, 23, dt);
+        if (isModalPhase) leaveArmedUntil = 0;
 
         float targetScrim = isModalPhase ? 1f : 0f;
         scrimAlpha = moveTowardSmooth(scrimAlpha, targetScrim, 12f, dt);
@@ -509,13 +703,15 @@ public final class StarlampTableScreen extends Screen {
         stepStateToasts(snap, dt);
 
         if (phase == MatchPhase.LOBBY) {
-            modalEnterT = Math.min(1f, modalEnterT + dt / 0.28f);
+            modalEnterT = reduced ? 1 : Math.min(1f, modalEnterT + dt / 0.28f);
             stepLobbyAnimations(snap, vx, vy, dt);
             return;
         }
         if (phase == MatchPhase.FINISHED) {
-            modalEnterT = Math.min(1f, modalEnterT + dt / 0.28f);
-            resultElapsed += dt;
+            resultElapsed = reduced ? 3f : Math.min(3, resultElapsed + dt);
+            stepFlyingCards(dt);
+            modalEnterT = StarlampMotionArt.smooth(resultElapsed, .71f, 1.16f);
+            if (rematchPending && timeSeconds() - rematchAt >= 3) rematchPending = false;
             stepResultAnimations(snap, vx, vy, dt);
             return;
         }
@@ -527,6 +723,7 @@ public final class StarlampTableScreen extends Screen {
 
     private void stepLobbyAnimations(TableSnapshot snap, float vx, float vy, float dt) {
         List<LobbySeat> curSeats = buildLobbySeats(snap);
+        closingLobby = curSeats;
         int occupiedCount = 0;
         for (int i = 0; i < Math.min(4, curSeats.size()); i++) {
             LobbySeat cur = curSeats.get(i);
@@ -592,7 +789,8 @@ public final class StarlampTableScreen extends Screen {
     }
 
     private void stepHudAnimations(TableSnapshot snap, float vx, float vy, float dt) {
-        List<CompassSeat> seats = buildDynamicCompassSeats(snap);
+        frameSeats = buildDynamicCompassSeats(snap);
+        List<CompassSeat> seats = frameSeats;
         int k = Math.max(1, seats.size());
 
         // 1. Compass active ring glide, active plaque swap, suit color blend, direction reversal
@@ -600,7 +798,12 @@ public final class StarlampTableScreen extends Screen {
         CompassSeat activeSeatObj = null;
         for (int i = 0; i < seats.size(); i++) {
             boolean isAct = seats.get(i).activeTurn();
-            seatActiveT[i] = moveTowardSmooth(seatActiveT[i], isAct ? 1f : 0f, 11f, dt);
+            seatActiveT[i] =
+                    moveTowardSmooth(
+                            seatActiveT[i],
+                            isAct && (opening < 0 || opening > 1.55f || reduced) ? 1f : 0f,
+                            11f,
+                            dt);
             if (isAct) {
                 activeSlot = i;
                 activeSeatObj = seats.get(i);
@@ -608,7 +811,11 @@ public final class StarlampTableScreen extends Screen {
         }
         if (activeSlot >= 0) {
             float targetAng = StarlampOverlayRenderer.seatCompassAngleDeg(activeSlot, k);
-            if (!hasCompassRingAngle) {
+            if (opening >= 0 && !reduced) {
+                float p = StarlampMotionArt.range(opening, .14f, 1.76f);
+                compassRingAngleDeg = targetAng - 585 * (1 - StarlampMotionArt.smooth(p, 0, 1));
+                hasCompassRingAngle = true;
+            } else if (!hasCompassRingAngle) {
                 compassRingAngleDeg = targetAng;
                 hasCompassRingAngle = true;
             } else {
@@ -702,10 +909,13 @@ public final class StarlampTableScreen extends Screen {
         // 4. Modals: Color wheel, Brass wheel, StarTide dial
         boolean choosingColor =
                 snap.phase() == MatchPhase.CHOOSING_COLOR && snap.activeSeat() == snap.viewerSeat();
+        if (choosingColor) dial.countHand(snap.ownHand());
         colorWheelOpenT =
-                choosingColor
-                        ? Math.min(1f, colorWheelOpenT + dt / 0.24f)
-                        : moveTowardSmooth(colorWheelOpenT, 0f, 14f, dt);
+                reduced
+                        ? (choosingColor ? 1 : 0)
+                        : choosingColor
+                                ? Math.min(1f, colorWheelOpenT + dt / 0.24f)
+                                : moveTowardSmooth(colorWheelOpenT, 0f, 14f, dt);
         hoveredColorSector =
                 choosingColor ? hitTestColorWheel(vx, vy, virtualW * 0.5f, VIRTUAL_H * 0.43f) : -1;
         for (int i = 0; i < 4; i++) {
@@ -723,6 +933,11 @@ public final class StarlampTableScreen extends Screen {
             starTideOpenT = Math.max(0f, starTideOpenT - dt / 0.24f);
         }
 
+        if (reduced) {
+            wheelJudgeOpenT = snap.phase() == MatchPhase.WHEEL_SPIN ? 1 : 0;
+            starTideOpenT = snap.phase() == MatchPhase.STARTIDE_SPIN ? 1 : 0;
+        }
+
         // Spatial active-opponent transparent tabletop tag smoothing
         int actSeat = snap.activeSeat();
         int relOff =
@@ -734,7 +949,9 @@ public final class StarlampTableScreen extends Screen {
                         && relOff <= 3
                         && actSeat < snap.seats().size()
                         && snap.seats().get(actSeat).occupied();
-        if (showOpponentTag) {
+        if (showOpponentTag
+                && (opening < 0 || (!reduced && opening >= 2.7f))
+                && (relOff != 2 || (starTideOpenT < .01f && wheelJudgeOpenT < .01f))) {
             if (relOff != spatialTagRelOffset) {
                 spatialTagAlpha = 0f;
                 spatialTagRelOffset = relOff;
@@ -784,8 +1001,14 @@ public final class StarlampTableScreen extends Screen {
             }
         }
 
-        if (dragIndex < 0 && !choosingColor && hoveredBubbleIndex < 0 && !hovBubbleBtn) {
-            hoveredCardIndex = hitTestHandAnims(vx, vy);
+        if ((opening < 0 || opening > 2.2f)
+                && dragIndex < 0
+                && !input.pending()
+                && !choosingColor
+                && !bubbleMenuOpen
+                && !hovBubbleBtn) {
+            hoveredCardIndex = hoverSlot(vx, vy);
+            if (hoveredCardIndex < 0) fan.reset();
         } else {
             hoveredCardIndex = -1;
         }
@@ -805,15 +1028,11 @@ public final class StarlampTableScreen extends Screen {
         int visibleFanCount = 0;
         for (int i = 0; i < n; i++) {
             if (hidingDraggedFromFan && i == dragIndex) continue;
-            if (i == pendingPlayIndex && pendingPlayEventSeq == snap.eventSequence()) continue;
+            if (i == input.hidden()) continue;
             visibleFanCount++;
         }
 
-        float cardW = 104f;
         float cardH = 148f;
-        float spacing = Math.min(76f, (virtualW * 0.54f) / Math.max(1, visibleFanCount));
-        float totalW = Math.max(0, visibleFanCount - 1) * spacing;
-        float startX = virtualW * 0.5f - totalW * 0.5f;
         float baseY = VIRTUAL_H - cardH - 34f;
 
         // Compute fan slot index of hovered card (for smooth neighbor spread!)
@@ -821,7 +1040,7 @@ public final class StarlampTableScreen extends Screen {
         if (hoveredCardIndex >= 0 && !hidingDraggedFromFan) {
             int slotCursor = 0;
             for (int i = 0; i < n; i++) {
-                if (i == pendingPlayIndex && pendingPlayEventSeq == snap.eventSequence()) continue;
+                if (i == input.hidden()) continue;
                 if (i == hoveredCardIndex) {
                     hoveredFanSlot = slotCursor;
                     break;
@@ -833,13 +1052,16 @@ public final class StarlampTableScreen extends Screen {
         int fanSlot = 0;
         for (int i = 0; i < n; i++) {
             HandCardAnim hc = handAnims.get(i);
-            if (i == pendingPlayIndex && pendingPlayEventSeq == snap.eventSequence()) {
+            if (i == input.hidden()) {
                 hc.alpha = 0f;
                 continue;
             }
 
+            if (opening >= 0) hc.dealDelay = 0;
+            hc.flip = 1;
             if (hc.dealDelay > 0f) {
                 hc.dealDelay = Math.max(0f, hc.dealDelay - dt);
+                fanSlot++;
                 continue;
             }
             if (hc.shakeTime > 0f) {
@@ -856,17 +1078,20 @@ public final class StarlampTableScreen extends Screen {
                 dragVelX = moveTowardSmooth(dragVelX, instVelX, 14f, dt);
                 dragPosX = nextX;
                 dragPosY = nextY;
-                float targetTilt = Mth.clamp(dragVelX * 0.015f, -18f, 18f);
+                float targetTilt = reduced ? 0 : Mth.clamp(dragVelX * 0.015f, -18f, 18f);
                 dragAngleDeg = moveTowardSmooth(dragAngleDeg, targetTilt, 16f, dt);
 
-                hc.x = dragPosX;
-                hc.y = dragPosY;
+                // A small visual pull on a legal throw. Hit testing always uses the raw gesture.
+                float pull = reduced ? 0 : hc.playReady * hc.playReady;
+                hc.x = dragPosX + Mth.clamp(virtualW * .5f - dragPosX, -90, 90) * .15f * pull;
+                hc.y = dragPosY - 9f * pull;
+                hc.wave = 0;
                 hc.angleDeg = dragAngleDeg;
                 hc.scale = moveTowardSmooth(hc.scale, 1.10f, 18f, dt);
                 hc.alpha = moveTowardSmooth(hc.alpha, 1f, 20f, dt);
                 hc.hoverT = moveTowardSmooth(hc.hoverT, 1f, 18f, dt);
 
-                boolean pastThreshold = dragPosY <= PLAY_RELEASE_THRESHOLD_Y;
+                boolean pastThreshold = reachedTable(vy);
                 boolean canPlay = canPlayCardNow(snap, dragIndex);
                 hc.playReady =
                         moveTowardSmooth(
@@ -874,7 +1099,7 @@ public final class StarlampTableScreen extends Screen {
                 continue;
             }
 
-            // Regular resting or hovered slot on the single even arc (zero playable offset!)
+            // Damping stays live while the legal cards light up from the centre outwards.
             float norm =
                     (visibleFanCount <= 1)
                             ? 0f
@@ -895,19 +1120,46 @@ public final class StarlampTableScreen extends Screen {
                     moveTowardSmooth(hc.hoverT, (hovered || pressedBeforeMove) ? 1f : 0f, 16f, dt);
             hc.playReady = moveTowardSmooth(hc.playReady, 0f, 14f, dt);
 
-            float liftY = -30f * hc.hoverT;
+            boolean legal = lamp.active() && !input.pending() && canPlayCardNow(snap, i);
+            hc.playable = moveTowardSmooth(hc.playable, legal ? 1 : 0, 20, dt);
+            hc.wave = legal ? lamp.fanWave(Math.abs(norm), reduced) : 0;
+            float liftY = -(reduced ? 14f : 30f) * hc.hoverT - 7f * hc.playable - 12f * hc.wave;
+            if (reduced) hc.shakeTime = 0;
             float shakeOffsetX = 0f;
             if (hc.shakeTime > 0f) {
                 float p = hc.shakeTime / 0.34f;
                 shakeOffsetX = (float) Math.sin((1f - p) * Math.PI * 5.0) * 10.5f * p;
             }
 
-            float targetX = startX + fanSlot * spacing + spreadX + shakeOffsetX;
+            float targetX = fan.center(virtualW, visibleFanCount, fanSlot) + spreadX + shakeOffsetX;
             float targetY = baseY + arcDrop + liftY + cardH * 0.5f;
             float targetAngle = baseAngle * (1f - 0.78f * hc.hoverT);
             float targetScale = 1.0f + 0.14f * hc.hoverT;
 
-            float speed = hc.newlyDealt ? 11.5f : 15.5f;
+            if (opening >= 0 && !reduced && opening < 2.25f) {
+                float t = StarlampDeal.card(opening, i);
+                float e = StarlampMotionArt.smooth(t, 0, 1);
+                float arc = 4 * t * (1 - t);
+                float originX = projection.trayX(virtualW);
+                float originY = projection.trayY(VIRTUAL_H);
+                float far = 1 - StarlampMotionArt.smooth(originY, 265, 430);
+                float swing = originX < virtualW * .5f ? -1 : 1;
+                float travel = StarlampMotionArt.smooth(t, far * .23f, 1);
+                hc.x =
+                        StarlampMotionArt.mix(originX, targetX, travel)
+                                + arc * (norm * 24 + swing * far * 91);
+                hc.y =
+                        StarlampMotionArt.mix(originY, targetY, e)
+                                - arc * (56 + 13 * norm - 53 * far);
+                hc.scale = StarlampMotionArt.mix(.38f, targetScale, e) + .115f * arc;
+                hc.angleDeg = StarlampMotionArt.mix(20, targetAngle, e) - arc * (13 + norm * 18);
+                hc.alpha = StarlampMotionArt.smooth(t, 0, .17f);
+                hc.flip = -(float) Math.cos(Math.PI * StarlampMotionArt.smooth(t, .21f, .8f));
+                hc.newlyDealt = t < 1;
+                fanSlot++;
+                continue;
+            }
+            float speed = hc.newlyDealt ? 11.5f : fan.pinned() ? 24f : 17f;
             hc.x = moveTowardSmooth(hc.x, targetX, speed, dt);
             hc.y = moveTowardSmooth(hc.y, targetY, speed, dt);
             hc.angleDeg = moveTowardSmooth(hc.angleDeg, targetAngle, speed, dt);
@@ -921,7 +1173,7 @@ public final class StarlampTableScreen extends Screen {
         }
 
         // Play-release zone & soft rejection hint feedback
-        boolean pastThresh = dragIndex >= 0 && dragActive && dragPosY <= PLAY_RELEASE_THRESHOLD_Y;
+        boolean pastThresh = dragIndex >= 0 && dragActive && reachedTable(vy);
         boolean playableDrag = pastThresh && canPlayCardNow(snap, dragIndex);
         boolean unplayableDrag = pastThresh && !playableDrag;
 
@@ -947,18 +1199,28 @@ public final class StarlampTableScreen extends Screen {
         }
     }
 
+    // Cards leave the tray in sequence. Even a large stack has a short bounded
+    // stagger, so rasterization and upload do not all land on a single frame.
+    private float dealInterval(int count) {
+        return Math.min(reduced ? .012f : .035f, (reduced ? .18f : .39f) / Math.max(1, count - 1));
+    }
+
     private void syncHandVisuals(List<StarlampCard> newHand, boolean openingDeal) {
+        fan.reset();
+        hoveredCardIndex = -1;
         lastSyncedHand = List.copyOf(newHand);
         if (openingDeal || handAnims.isEmpty()) {
             handAnims.clear();
             int n = newHand.size();
             for (int i = 0; i < n; i++) {
-                float delay = openingDeal ? (i * 0.045f) : 0f;
+                float delay = opening < 0 ? i * dealInterval(n) : 0f;
                 handAnims.add(
                         new HandCardAnim(
                                 newHand.get(i),
-                                virtualW * 0.5f + 40f,
-                                VIRTUAL_H + 140f,
+                                virtualW * .5f
+                                        + (i - (n - 1) * .5f)
+                                                * Math.min(76f, virtualW * .54f / Math.max(1, n)),
+                                VIRTUAL_H - (reduced ? 108 : 36),
                                 12f,
                                 0.78f,
                                 0f,
@@ -970,6 +1232,7 @@ public final class StarlampTableScreen extends Screen {
 
         // Preserve visual continuity when sorting/drawing/playing cards
         boolean[] used = new boolean[handAnims.size()];
+        if (acceptedIndex >= 0 && acceptedIndex < used.length) used[acceptedIndex] = true;
         List<HandCardAnim> matched = new ArrayList<>(newHand.size());
 
         // First pass: if dragging, keep exact dragged visual bound to matching card
@@ -984,6 +1247,8 @@ public final class StarlampTableScreen extends Screen {
             }
         }
 
+        int entrants = 0;
+        float interval = dealInterval(Math.max(1, newHand.size() - handAnims.size()));
         for (int j = 0; j < newHand.size(); j++) {
             StarlampCard target = newHand.get(j);
             if (j == draggedNewSlot && dragIndex >= 0 && dragIndex < handAnims.size()) {
@@ -1010,16 +1275,18 @@ public final class StarlampTableScreen extends Screen {
                 reused.card = target;
                 matched.add(reused);
             } else {
-                // Newly drawn card glides smoothly from the right deck box into its sorted slot!
+                // A draw starts at the projected tray, which moves with the player's seat.
                 matched.add(
                         new HandCardAnim(
                                 target,
-                                virtualW * 0.72f,
-                                VIRTUAL_H * 0.56f,
+                                reduced
+                                        ? fan.center(virtualW, newHand.size(), j)
+                                        : projection.trayX(virtualW),
+                                reduced ? VIRTUAL_H - 108 : projection.trayY(VIRTUAL_H),
                                 16f,
-                                0.72f,
+                                reduced ? 1f : .72f,
                                 0f,
-                                0f,
+                                entrants++ * interval,
                                 true));
             }
         }
@@ -1035,6 +1302,7 @@ public final class StarlampTableScreen extends Screen {
     }
 
     private void paintFrame(Canvas c, StarlampDraw d, StarlampGlass glass, TableSnapshot snap) {
+        if (opening < 0 || opening >= .38f || closingLobbyState == null) d.dropFoldingPage();
         MatchPhase phase = snap.phase();
         if (phase == MatchPhase.LOBBY) {
             StarlampFolioRenderer.renderModalBackdrop(c, glass, virtualW, VIRTUAL_H, scrimAlpha);
@@ -1054,30 +1322,44 @@ public final class StarlampTableScreen extends Screen {
                             lobbySeatPopT.clone(),
                             prevLobbySeats.clone(),
                             clockSec);
-            StarlampFolioRenderer.renderLobbyFolio(
-                    c, d, glass, 0f, 0f, buildLobbySeats(snap), lobbyAnim);
+            closingLobbyState = lobbyAnim;
+            StarlampFolioRenderer.renderLobbyFolio(c, d, glass, 0f, 0f, closingLobby, lobbyAnim);
             c.restore();
             return;
         }
 
         if (phase == MatchPhase.FINISHED) {
-            StarlampFolioRenderer.renderModalBackdrop(c, glass, virtualW, VIRTUAL_H, scrimAlpha);
+            float departing = 1 - StarlampMotionArt.smooth(resultElapsed, 0, .37f);
+            if (departing > .01f && !handAnims.isEmpty()) {
+                HudAnimState prev = buildHudAnimState(snap, buildHudState(snap));
+                int layer =
+                        StarlampDraw.saveLayerAlpha(
+                                c,
+                                io.github.humbleui.types.Rect.makeWH(virtualW, VIRTUAL_H),
+                                departing);
+                StarlampOverlayRenderer.drawAnimatedFanHand(
+                        c, d, prev.renderedHand(), prev.flyingCards());
+                c.restoreToCount(layer);
+            }
+            if (resultElapsed > .34f)
+                StarlampFolioRenderer.renderModalBackdrop(
+                        c,
+                        glass,
+                        virtualW,
+                        VIRTUAL_H,
+                        StarlampMotionArt.smooth(resultElapsed, .34f, 1.02f));
             StarlampCard winCard =
                     snap.winningCard() != null
                             ? snap.winningCard()
                             : (snap.topDiscard() != null
                                     ? snap.topDiscard()
                                     : StarlampCard.number(CardColor.FROST, 7));
-            int mins = snap.elapsedSeconds() / 60;
-            int secs = snap.elapsedSeconds() % 60;
-            String dur = String.format("%02d:%02d", mins, secs);
-
-            float winnerT = staggerProgress(resultElapsed, 0.06f, 0.28f);
+            List<ResultEntry> entries = buildResultEntries(snap);
+            float winnerT = staggerProgress(resultElapsed, 1.39f, .27f);
             float[] rowT = new float[4];
-            for (int i = 0; i < 4; i++) {
-                rowT[i] = staggerProgress(resultElapsed, 0.12f + i * 0.065f, 0.24f);
-            }
-            float stripT = staggerProgress(resultElapsed, 0.36f, 0.24f);
+            for (int i = 0; i < 4; i++)
+                rowT[i] = staggerProgress(resultElapsed, 1.08f + i * .105f, .38f);
+            float stripT = staggerProgress(resultElapsed, 1.65f, .37f);
 
             ResultAnimState resAnim =
                     new ResultAnimState(
@@ -1091,35 +1373,105 @@ public final class StarlampTableScreen extends Screen {
 
             float fScale = computeFolioScale();
             boolean isHost = (snap.viewerSeat() == snap.hostSeat());
-            c.save();
-            c.translate(virtualW * 0.5f, VIRTUAL_H * 0.5f);
-            c.scale(fScale, fScale);
-            c.translate(-FOLIO_W * 0.5f, -FOLIO_H * 0.5f);
-            StarlampFolioRenderer.renderResultFolio(
-                    c,
-                    d,
-                    glass,
-                    0f,
-                    0f,
-                    buildResultEntries(snap),
-                    winCard,
-                    Math.max(1, snap.totalRounds()),
-                    dur,
-                    resAnim,
-                    isHost);
-            c.restore();
+            if (modalEnterT > .001f) {
+                c.save();
+                c.translate(virtualW * 0.5f, VIRTUAL_H * 0.5f);
+                c.scale(fScale, fScale);
+                c.translate(-FOLIO_W * 0.5f, -FOLIO_H * 0.5f);
+                StarlampFolioRenderer.renderResultFolio(
+                        c,
+                        d,
+                        glass,
+                        0f,
+                        0f,
+                        entries,
+                        winCard,
+                        Math.max(1, snap.totalRounds()),
+                        durationLabel,
+                        resAnim,
+                        isHost);
+                c.restore();
+            }
+            if (!entries.isEmpty())
+                StarlampFinale.render(
+                        c, d, virtualW, VIRTUAL_H, fScale, resultElapsed, winCard, entries.get(0));
             return;
         }
 
         // Active Match: 100% bright, unblurred, undimmed first-person tabletop + HUB frosted HUD!
         HudState hud = buildHudState(snap);
         HudAnimState hudAnim = buildHudAnimState(snap, hud);
-        StarlampOverlayRenderer.renderInGameHud(c, d, glass, virtualW, VIRTUAL_H, hud, hudAnim);
+        if (opening >= 0 && closingLobbyState != null && opening < .38f) {
+            float k = StarlampMotionArt.smooth(opening, 0, .38f);
+            StarlampFolioRenderer.renderModalBackdrop(c, glass, virtualW, VIRTUAL_H, 1 - k);
+            c.save();
+            d.foldLobby(
+                    c,
+                    virtualW,
+                    VIRTUAL_H,
+                    k,
+                    paper -> {
+                        paper.translate(virtualW * .5f, VIRTUAL_H * .5f);
+                        float sc = computeFolioScale();
+                        paper.scale(sc, sc);
+                        paper.translate(-FOLIO_W * .5f, -FOLIO_H * .5f);
+                        StarlampFolioRenderer.renderLobbyFolio(
+                                paper, d, glass, 0, 0, closingLobby, closingLobbyState);
+                    });
+            c.restore();
+        }
+        if (opening < 0 || opening >= .07f || reduced) d.primeHand(snap.ownHand());
+        landing.draw(c, d, projection.pileX(virtualW), projection.pileY(VIRTUAL_H));
+        StarlampOverlayRenderer.renderInGameHud(
+                c, d, glass, virtualW, VIRTUAL_H, hud, hudAnim, reduced ? -1 : opening);
 
+        StarlampMotionArt.turn(
+                c,
+                d,
+                virtualW,
+                VIRTUAL_H,
+                lamp,
+                snap.activeColor(),
+                reduced,
+                lampOpacity,
+                projection);
+        if (hoveredCardIndex >= 0
+                && hoveredCardIndex < handAnims.size()
+                && StarlampFan.crowded(virtualW, handAnims.size())
+                && dragIndex < 0) {
+            HandCardAnim selected = handAnims.get(hoveredCardIndex);
+            StarlampMotionArt.fanCaption(
+                    c,
+                    d,
+                    virtualW,
+                    VIRTUAL_H,
+                    selected.card,
+                    fan.index(hoveredCardIndex, handAnims.size()),
+                    selected.hoverT);
+        }
         // Transparent active-opponent tabletop tag in the 3 seat zones (Left / Top / Right)
         boolean inBuffer = (phase == MatchPhase.ACTION_BUFFER);
         float bufferProgress = inBuffer ? computeBufferRingProgress(snap) : 0f;
-        if (spatialTagAlpha > 0.01f && spatialTagRelOffset >= 1 && spatialTagRelOffset <= 3) {
+        if (opening >= 0
+                && reduced
+                && snap.activeSeat() >= 0
+                && snap.activeSeat() < snap.seats().size()) {
+            String first =
+                    snap.activeSeat() == snap.viewerSeat()
+                            ? "你"
+                            : snap.seats().get(snap.activeSeat()).name();
+            StarlampOverlayRenderer.renderSelfCountdownBadge(
+                    c,
+                    d,
+                    glass,
+                    virtualW,
+                    VIRTUAL_H,
+                    bufferProgress,
+                    "先手 · " + first,
+                    StarlampOverlayRenderer.GOLD_BRIGHT);
+        } else if (spatialTagAlpha > 0.01f
+                && spatialTagRelOffset >= 1
+                && spatialTagRelOffset <= 3) {
             StarlampOverlayRenderer.renderSpatialActivePlayerTag(
                     c,
                     d,
@@ -1131,7 +1483,11 @@ public final class StarlampTableScreen extends Screen {
                     spatialTagAlpha * hudEnterAlpha,
                     inBuffer,
                     bufferProgress);
-        } else if (inBuffer && !isLocalConfirmBufferActive(snap)) {
+        } else if (inBuffer
+                && !dial.delivering()
+                && snap.activeSeat() == snap.viewerSeat()
+                && (snap.bufferKind() == BufferKind.SKIPPED_HOLD
+                        || snap.bufferKind() == BufferKind.POST_DRAW_HOLD)) {
             // Local player's own countdown ring right above the center of their fan hand!
             String cap =
                     switch (snap.bufferKind()) {
@@ -1140,8 +1496,8 @@ public final class StarlampTableScreen extends Screen {
                                                 && snap.topDiscard().kind()
                                                         == StarlampCard.CardKind.WILD_WHEEL
                                         ? "转盘 +0 · 跳过"
-                                        : "被禁手跳过";
-                        case POST_DRAW_HOLD -> "已摸牌";
+                                        : "本轮跳过";
+                        case POST_DRAW_HOLD -> "已补牌 · 本轮跳过";
                         default -> "";
                     };
             int accent =
@@ -1153,14 +1509,18 @@ public final class StarlampTableScreen extends Screen {
         }
 
         // Floating interactive confirm pill above hand for PRE_DRAW / PRE_WHEEL / PRE_STARTIDE
-        if (confirmBtnOpenT > 0.01f) {
+        if (confirmBtnOpenT > 0.01f
+                && phase != MatchPhase.WHEEL_SPIN
+                && phase != MatchPhase.STARTIDE_SPIN) {
             StarlampOverlayRenderer.renderFloatingActionConfirmButton(
                     c,
                     d,
                     glass,
                     virtualW,
                     VIRTUAL_H,
-                    lastConfirmBtnLabel,
+                    input.pending() && isLocalConfirmBufferActive(snap)
+                            ? "已确认"
+                            : lastConfirmBtnLabel,
                     lastConfirmBtnAccent,
                     isLocalConfirmBufferActive(snap) ? bufferProgress : lastConfirmRingProgress,
                     confirmBtnOpenT,
@@ -1173,7 +1533,7 @@ public final class StarlampTableScreen extends Screen {
         // Frameless Color Picker (elastic open, smooth sector pop-out, burst starburst ring)
         long flashAge = System.currentTimeMillis() - colorPickFlashStartMs;
         float pickFlash =
-                (flashAge >= 0 && flashAge < 320 && colorPickFlashSector >= 0)
+                (!reduced && flashAge >= 0 && flashAge < 320 && colorPickFlashSector >= 0)
                         ? (1.0f - (flashAge / 320.0f))
                         : 0f;
         if (colorWheelOpenT > 0.01f || pickFlash > 0.01f) {
@@ -1186,59 +1546,31 @@ public final class StarlampTableScreen extends Screen {
                     colorWheelOpenT,
                     colorSectorHoverT,
                     pickFlash > 0f ? colorPickFlashSector : -1,
-                    pickFlash);
-        }
-
-        // Frameless Brass Wheel Spin (+2 / +0 / +4 / +8):
-        // Phase 1 (0..14%): stationary pause after blooming open
-        // Phase 2 (14..88%): smooth physical ease-in acceleration -> peak -> long smooth
-        // deceleration
-        // Phase 3 (88..100%): motionless result settle before smooth fade-out
-        if (phase == MatchPhase.WHEEL_SPIN) {
-            float totalMs = Math.max(800f, snap.phaseTotalTicks() * 50f);
-            float rawT = Math.min(1f, StarlampClientState.phaseElapsedMs() / totalMs);
-            float spinU = Math.max(0f, Math.min(1f, (rawT - 0.14f) / 0.74f));
-            float eased = easeSpinPhysical(spinU, 0.28f);
-            float targetAngle = -(snap.wheelTargetSector() * 90f + 45f);
-            float totalSpin = 360f * 5f + targetAngle;
-            lastWheelAngleDeg = totalSpin * eased;
-            int bucket = (int) Math.floor(lastWheelAngleDeg / 45f);
-            if (bucket != lastWheelTickBucket && spinU > 0.01f && spinU < 0.96f) {
-                lastWheelTickBucket = bucket;
-                float speedHint =
-                        (spinU < 0.28f) ? (spinU / 0.28f) : (1f - (spinU - 0.28f) / 0.72f);
-                StarlampClientState.playWheelTick(
-                        Minecraft.getInstance(), 0.93f + 0.22f * Math.max(0f, speedHint));
+                    pickFlash,
+                    dial.labels());
+            if (colorWheelOpenT > .02f) {
+                String cap = input.pending() ? "已选定花色" : "选择下一轮花色";
+                StarlampDial.plate(
+                        c,
+                        d,
+                        dialCx,
+                        dialCy + 166,
+                        cap,
+                        StarlampOverlayRenderer.GOLD_BRIGHT,
+                        StarlampMotionArt.smooth(colorWheelOpenT, .12f, .83f),
+                        1);
             }
         }
+
         if (wheelJudgeOpenT > 0.01f) {
             StarlampOverlayRenderer.renderWheelJudgeCard(
-                    c, d, glass, dialCx, dialCy, lastWheelAngleDeg, wheelJudgeOpenT);
-        }
-
-        // Frameless Star Tide 50/50 Dial (TOP Safe, BOTTOM Danger):
-        // Same physical curve: stationary pause -> slow start -> accelerate -> decelerate -> settle
-        if (phase == MatchPhase.STARTIDE_SPIN) {
-            float totalMs = Math.max(800f, snap.phaseTotalTicks() * 50f);
-            float rawT = Math.min(1f, StarlampClientState.phaseElapsedMs() / totalMs);
-            float spinU = Math.max(0f, Math.min(1f, (rawT - 0.14f) / 0.74f));
-            float eased = easeSpinPhysical(spinU, 0.28f);
-            float jitter = ((snap.eventSequence() * 37) % 50) - 25f;
-            float finalAngle = (snap.starTideOutcomeDanger() ? 180f : 0f) + jitter;
-            lastStarTideAngleDeg = (360f * 6f + finalAngle) * eased;
-            int bucket = (int) Math.floor(lastStarTideAngleDeg / 60f);
-            if (bucket != lastWheelTickBucket && spinU > 0.01f && spinU < 0.96f) {
-                lastWheelTickBucket = bucket;
-                float speedHint =
-                        (spinU < 0.28f) ? (spinU / 0.28f) : (1f - (spinU - 0.28f) / 0.72f);
-                StarlampClientState.playWheelTick(
-                        Minecraft.getInstance(), 0.96f + 0.22f * Math.max(0f, speedHint));
-            }
+                    c, d, glass, dialCx, dialCy, dial.angle(), wheelJudgeOpenT, dial.pawl());
         }
         if (starTideOpenT > 0.01f) {
             StarlampOverlayRenderer.renderStarTideJudgeCard(
-                    c, d, glass, dialCx, dialCy, lastStarTideAngleDeg, starTideOpenT);
+                    c, d, glass, dialCx, dialCy, dial.angle(), starTideOpenT);
         }
+        dial.render(c, d, virtualW, VIRTUAL_H, reduced);
 
         // Top-right slide-in HUB frosted-glass state transition toast cards
         if (!activeToasts.isEmpty()) {
@@ -1252,8 +1584,6 @@ public final class StarlampTableScreen extends Screen {
         if (phase == MatchPhase.LOBBY || phase == MatchPhase.FINISHED) {
             activeToasts.clear();
             lastSeenToastSeq = snap.lastToastSeq();
-            lastTurnToastSeat = -1;
-            lastTurnToastPhase = phase;
             return;
         }
 
@@ -1261,7 +1591,6 @@ public final class StarlampTableScreen extends Screen {
             lastSeenToastSeq = snap.lastToastSeq();
         }
 
-        boolean pushedSpecial = false;
         if (snap.lastToastSeq() > lastSeenToastSeq
                 && snap.lastToastKind() != StarlampMatchEngine.TOAST_NONE
                 && snap.lastToastTitle() != null
@@ -1272,38 +1601,8 @@ public final class StarlampTableScreen extends Screen {
                     snap.lastToastAccent(),
                     snap.lastToastTitle(),
                     snap.lastToastDetail());
-            pushedSpecial = true;
         }
-
-        boolean enteredPlayingTurn =
-                phase == MatchPhase.PLAYING_TURN
-                        && (snap.activeSeat() != lastTurnToastSeat
-                                || lastTurnToastPhase == MatchPhase.LOBBY
-                                || lastTurnToastPhase == MatchPhase.FINISHED
-                                || lastTurnToastPhase == MatchPhase.WHEEL_SPIN
-                                || lastTurnToastPhase == MatchPhase.STARTIDE_SPIN);
-
-        if (enteredPlayingTurn
-                && snap.activeSeat() >= 0
-                && snap.activeSeat() < snap.seats().size()) {
-            lastTurnToastSeat = snap.activeSeat();
-            PublicSeat active = snap.seats().get(snap.activeSeat());
-            if (snap.activeSeat() == snap.viewerSeat()) {
-                String detail =
-                        snap.pendingDrawStack() > 0
-                                ? ("当前叠加 +" + snap.pendingDrawStack() + " · 拖出 +2 可继续叠")
-                                : "长按向上拖出手牌即可落桌";
-                pushToast(StarlampMatchEngine.TOAST_TURN, 0xFFE4C98E, "轮到你的回合", detail);
-                StarlampClientState.playTurnYours(Minecraft.getInstance());
-            } else if (!pushedSpecial && active.occupied()) {
-                pushToast(
-                        StarlampMatchEngine.TOAST_TURN,
-                        0xFF8BBCE0,
-                        "轮到 " + active.name(),
-                        "当前回合 · 剩 " + active.cardCount() + " 张");
-            }
-        }
-        lastTurnToastPhase = phase;
+        // A persistent lamp beside the fan replaces the short top-right turn toast.
 
         float inDur = 0.24f;
         float outDur = 0.24f;
@@ -1368,10 +1667,10 @@ public final class StarlampTableScreen extends Screen {
         return switch (snap.bufferKind()) {
             case PRE_DRAW -> {
                 int cnt = Math.max(1, snap.pendingDrawStack());
-                yield cnt >= 2 ? ("补牌 +" + cnt) : "摸牌 +1";
+                yield "补牌 +" + cnt + " · 立即摸";
             }
-            case PRE_WHEEL -> "转动转盘";
-            case PRE_STARTIDE -> "星潮判定";
+            case PRE_WHEEL -> "转盘 · 立即开转";
+            case PRE_STARTIDE -> "星潮 · 立即判定";
             default -> "";
         };
     }
@@ -1407,19 +1706,24 @@ public final class StarlampTableScreen extends Screen {
         Minecraft mc = Minecraft.getInstance();
 
         if (snap.phase() == MatchPhase.LOBBY) {
+            if (modalEnterT < .26f) return true;
             return handleLobbyClick(mc, snap, vx, vy);
         }
         if (snap.phase() == MatchPhase.FINISHED) {
+            if (modalEnterT < .1f || rematchPending) return true;
             return handleResultClick(mc, snap, vx, vy);
         }
 
+        leaveArmedUntil = 0;
         // 1. Floating interactive confirm button (PRE_DRAW / PRE_WHEEL / PRE_STARTIDE)
         if (isLocalConfirmBufferActive(snap)
                 && inRect(
                         vx,
                         vy,
                         StarlampOverlayRenderer.floatingConfirmButtonRect(virtualW, VIRTUAL_H))) {
+            if (input.pending()) return true;
             StarlampClientState.playLocalUiClick(mc);
+            input.submit(snap, -1, timeSeconds());
             StarlampNetwork.sendActionToServer(tablePos, ActionType.CONFIRM_BUFFER, 0, "");
             return true;
         }
@@ -1428,13 +1732,13 @@ public final class StarlampTableScreen extends Screen {
         if (snap.phase() == MatchPhase.CHOOSING_COLOR && snap.activeSeat() == snap.viewerSeat()) {
             int sector = hitTestColorWheel(vx, vy, virtualW * 0.5f, VIRTUAL_H * 0.43f);
             if (sector >= 0) {
-                CardColor[] wheelOrder = {
-                    CardColor.AMBER, CardColor.FROST, CardColor.CRIMSON, CardColor.PINE
-                };
-                CardColor chosen = wheelOrder[sector];
+                if (input.pending()) return true;
+                input.submit(snap, -1, timeSeconds());
+                CardColor chosen = StarlampDial.suit(sector);
                 colorPickFlashSector = sector;
                 colorPickFlashStartMs = System.currentTimeMillis();
-                StarlampClientState.playLocalColorPickChime(mc);
+                // The server broadcasts COLOR_PICK, so acknowledge the press with a short tap.
+                StarlampClientState.playLocalUiClick(mc);
                 StarlampNetwork.sendActionToServer(
                         tablePos, ActionType.PICK_COLOR, chosen.ordinal(), "");
                 return true;
@@ -1467,11 +1771,14 @@ public final class StarlampTableScreen extends Screen {
 
         // 4. Begin drag gesture on a hand card (NEVER plays on single click!)
         if (snap.phase() == MatchPhase.PLAYING_TURN
-                || snap.phase() == MatchPhase.WHEEL_SPIN
-                || snap.phase() == MatchPhase.STARTIDE_SPIN) {
+                && snap.activeSeat() == snap.viewerSeat()
+                && !input.pending()
+                && sameCardSequence(lastSyncedHand, snap.ownHand())) {
             int idx = hitTestHandAnims(vx, vy);
+            if (fan.pinned() && hoveredCardIndex >= 0 && hoveredCardIndex != idx) return true;
             if (idx >= 0 && idx < handAnims.size()) {
                 HandCardAnim hc = handAnims.get(idx);
+                lamp.engage();
                 dragIndex = idx;
                 dragCard = hc.card;
                 dragActive = false;
@@ -1491,6 +1798,28 @@ public final class StarlampTableScreen extends Screen {
     }
 
     @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        TableSnapshot snap = StarlampClientState.snapshot();
+        if (snap == null
+                || input.pending()
+                || dragIndex >= 0
+                || bubbleMenuOpen
+                || delta == 0
+                || snap.phase() == MatchPhase.CHOOSING_COLOR
+                || snap.phase() == MatchPhase.LOBBY
+                || snap.phase() == MatchPhase.FINISHED
+                || (opening >= 0 && opening < 2.25f)
+                || !sameCardSequence(lastSyncedHand, snap.ownHand())) return false;
+        updateVirtualDimensions();
+        float x = toVirtualX(mouseX), y = toVirtualY(mouseY);
+        if (!StarlampFan.crowded(virtualW, handAnims.size()) || y < VIRTUAL_H - 228) return false;
+        int current = hoverSlot(x, y);
+        if (current < 0) return false;
+        hoveredCardIndex = fan.scroll(x, virtualW, handAnims.size(), current, delta);
+        return true;
+    }
+
+    @Override
     public boolean mouseDragged(
             double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (button != 0 || dragIndex < 0) {
@@ -1505,10 +1834,8 @@ public final class StarlampTableScreen extends Screen {
         if (!dragActive && Math.hypot(vx - dragPressVx, vy - dragPressVy) >= DRAG_ACTIVATE_DIST) {
             dragActive = true;
         }
-        if (dragActive) {
-            dragPosX = vx + dragGrabOffsetX;
-            dragPosY = vy + dragGrabOffsetY;
-        }
+        // Position is advanced during the frame. Updating it in both callbacks erases
+        // the cursor velocity before it can contribute to tilt and release.
         return true;
     }
 
@@ -1532,17 +1859,23 @@ public final class StarlampTableScreen extends Screen {
             dragPosX = vx + dragGrabOffsetX;
             dragPosY = vy + dragGrabOffsetY;
         }
-        float releaseX = dragPosX;
-        float releaseY = dragPosY;
-        float releaseCheckY = Math.min(dragPosY, vy);
+        float releaseX =
+                dragPosX
+                        + (reduced
+                                ? 0
+                                : Mth.clamp(virtualW * .5f - dragPosX, -90, 90)
+                                        * .15f
+                                        * playZoneGlow);
+        float releaseY = dragPosY - (reduced ? 0 : 9f * playZoneGlow);
         float releaseAngle = dragAngleDeg;
 
         if (snap != null
                 && wasDragging
                 && idx >= 0
                 && idx < handAnims.size()
-                && releaseCheckY <= PLAY_RELEASE_THRESHOLD_Y
-                && travel >= DRAG_MIN_PLAY_TRAVEL) {
+                && !input.pending()
+                && sameCardSequence(lastSyncedHand, snap.ownHand())
+                && reachedTable(vy)) {
             if (canPlayCardNow(snap, idx)) {
                 HandCardAnim hc = handAnims.get(idx);
                 flyingCards.add(
@@ -1550,23 +1883,28 @@ public final class StarlampTableScreen extends Screen {
                                 hc.card,
                                 releaseX,
                                 releaseY,
-                                virtualW * 0.5f,
-                                VIRTUAL_H * 0.40f,
+                                projection.pileX(virtualW),
+                                projection.pileY(VIRTUAL_H),
                                 releaseAngle,
-                                hc.scale));
-                pendingPlayEventSeq = snap.eventSequence();
-                pendingPlayIndex = idx;
+                                hc.scale,
+                                dragVelX,
+                                reduced));
+                input.submit(snap, idx, timeSeconds());
                 StarlampClientState.playCardThrow(mc);
                 StarlampNetwork.sendActionToServer(tablePos, ActionType.PLAY_CARD, idx, "");
             } else {
                 // Soft shake + elastic snap-back to hand slot when unplayable
-                handAnims.get(idx).shakeTime = 0.34f;
+                handAnims.get(idx).shakeTime = reduced ? 0 : 0.34f;
                 StarlampClientState.playCardReject(mc);
             }
         }
 
         cancelDrag();
         return true;
+    }
+
+    private boolean reachedTable(float y) {
+        return StarlampInteraction.inReleaseZone(dragPressVy, y, dragPosY, VIRTUAL_H);
     }
 
     private void cancelDrag() {
@@ -1676,6 +2014,8 @@ public final class StarlampTableScreen extends Screen {
         boolean isHost = (snap.viewerSeat() == snap.hostSeat());
         if (isHost && inRect(fx, fy, StarlampFolioRenderer.resultAgainRect())) {
             StarlampClientState.playLocalUiClick(mc);
+            rematchPending = true;
+            rematchAt = timeSeconds();
             StarlampNetwork.sendActionToServer(tablePos, ActionType.REMATCH, 0, "");
             return true;
         }
@@ -1683,15 +2023,7 @@ public final class StarlampTableScreen extends Screen {
     }
 
     private int hitTestColorWheel(float vx, float vy, float cx, float cy) {
-        float dx = vx - cx;
-        float dy = vy - cy;
-        float dist = (float) Math.hypot(dx, dy);
-        if (dist < 28f || dist > 132f) return -1;
-        double deg = Math.toDegrees(Math.atan2(dy, dx));
-        if (deg >= -90 && deg < 0) return 0;
-        if (deg >= 0 && deg < 90) return 1;
-        if (deg >= 90) return 2;
-        return 3;
+        return StarlampDial.hit(vx - cx, vy - cy, colorWheelOpenT, colorSectorHoverT);
     }
 
     private int hitTestBubbleMenuRow(float vx, float vy) {
@@ -1707,6 +2039,21 @@ public final class StarlampTableScreen extends Screen {
         }
         int idx = (int) ((vy - (py + headerH + 4f)) / rowH);
         return (idx >= 0 && idx < n) ? idx : -1;
+    }
+
+    private int hoverSlot(float x, float y) {
+        int n = handAnims.size();
+        if (n >= 2
+                && StarlampFan.crowded(virtualW, n)
+                && y >= VIRTUAL_H - 199
+                && y <= VIRTUAL_H - 18
+                && x >= fan.center(virtualW, n, 0) - 51
+                && x <= fan.center(virtualW, n, n - 1) + 51) {
+            int i = fan.at(virtualW, n, x);
+            HandCardAnim candidate = handAnims.get(i);
+            if (!candidate.newlyDealt && candidate.alpha > .4f) return i;
+        }
+        return hitTestHandAnims(x, y);
     }
 
     /** Hit-tests live hand card positions right-to-left (topmost overlapping card first). */
@@ -1783,7 +2130,7 @@ public final class StarlampTableScreen extends Screen {
     }
 
     private HudState buildHudState(TableSnapshot snap) {
-        List<CompassSeat> compassSeats = buildDynamicCompassSeats(snap);
+        List<CompassSeat> compassSeats = frameSeats;
         String casterName =
                 (snap.starTideCasterSeat() >= 0 && snap.starTideCasterSeat() < snap.seats().size())
                         ? snap.seats().get(snap.starTideCasterSeat()).name()
@@ -1800,21 +2147,6 @@ public final class StarlampTableScreen extends Screen {
                 casterName,
                 bubbleMenuOpen,
                 hoveredBubbleIndex);
-    }
-
-    /**
-     * C1-continuous physical wheel easing: starts smoothly from 0 speed, accelerates to peak speed
-     * at u = accelSplit (e.g. 0.28), then smoothly decelerates down to 0 speed at u = 1.0.
-     */
-    private static float easeSpinPhysical(float u, float accelSplit) {
-        if (u <= 0f) return 0f;
-        if (u >= 1f) return 1f;
-        if (u <= accelSplit) {
-            float q = u / accelSplit;
-            return accelSplit * q * q * q;
-        }
-        float r = (1f - u) / (1f - accelSplit);
-        return 1f - (1f - accelSplit) * r * r * r;
     }
 
     private HudAnimState buildHudAnimState(TableSnapshot snap, HudState hud) {
@@ -1844,19 +2176,22 @@ public final class StarlampTableScreen extends Screen {
                             hc.alpha,
                             hc.hoverT,
                             i == dragIndex && dragActive,
-                            hc.playReady));
+                            hc.playReady,
+                            hc.playable,
+                            hc.wave,
+                            hc.flip));
         }
 
         List<FlyingCardVisual> flying = new ArrayList<>(flyingCards.size());
         for (FlyingCardAnim fc : flyingCards) {
             float t = Mth.clamp(fc.elapsed / fc.duration, 0f, 1f);
-            float e = StarlampOverlayRenderer.easeOutCubic(t);
-            float arcLift = (float) Math.sin(t * Math.PI) * -42f;
-            float cx = Mth.lerp(e, fc.startX, fc.targetX);
-            float cy = Mth.lerp(e, fc.startY, fc.targetY) + arcLift;
-            float ang = Mth.lerp(e, fc.startAngle, 0f);
-            float sc = Mth.lerp(e, fc.startScale, 0.54f);
-            float alpha = (t < 0.72f) ? 1f : (1f - (t - 0.72f) / 0.28f);
+            float e = 1 - (1 - t) * (1 - t);
+            float bend = 4 * t * (1 - t);
+            float cx = Mth.lerp(e, fc.startX, fc.targetX) + fc.drift * bend;
+            float cy = Mth.lerp(e, fc.startY, fc.targetY) - (reduced ? 0 : 39) * bend;
+            float ang = Mth.lerp(e, fc.startAngle, 0) + fc.drift * .30f * bend;
+            float sc = Mth.lerp(e, fc.startScale, .86f) + (reduced ? 0 : .05f * bend);
+            float alpha = 1 - StarlampMotionArt.smooth(t, .60f, 1);
             flying.add(new FlyingCardVisual(fc.card, cx, cy, ang, sc, alpha, t));
         }
 

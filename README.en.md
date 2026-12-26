@@ -58,7 +58,12 @@ On a multiplayer survival server, sometimes you just want to pull up a chair aro
 | **2–4P Multiplayer & AI Dolls** | Play with friends over LAN/servers or add/remove 16x voxel AI companions (Snowy Owl, Gray Fox, Squirrel, Silver Deer) with idle breathing, head tracking, and play motions. |
 | **Full Social Card Rules** | 7 starting cards, counter-clockwise turn order, auto-draw & skip when stuck, stackable `+2`, Skip, Reverse (hands turn to opponent in 2P), plus **Wild Color / Wheel / Star Tide** with rhythmic countdown buffers. |
 | **GPU Frosted-Glass Winter UI** | Isolated shared OpenGL context + Skija GPU real-time frosted glass & soft layered shadows; subtle scene blur on Lobby/Result modals, 100% bright unobstructed gameplay. |
-| **Drag-to-Play & Bespoke Audio** | Hover fan spread, press-and-drag release onto the table, collapsible quick-bubble drawer, and 18 custom mastered `.ogg` card foley & soft Winter Station chimes (zero vanilla sound events). |
+| **Turn cues and card handling** | The table lights up and playable cards rise on your turn. Drag up to the release prompt, or return the card to your hand to cancel. Scroll over a crowded hand to inspect one card at a time. |
+| **Seat protection** | The server clears hostile targeting and blocks damage and ground pickups while you are seated. Commands still work. |
+
+The turn prompt shows how many cards you can play. Consecutive turns and pending draw stacks have distinct cues. If you have not picked up a card after six seconds, the table chimes once more. After ten seconds the prompt stays visible without repeated sounds. Set Distortion Effects to zero or enable Hide Lightning Flashes to reduce motion.
+
+Protection covers the lobby, the match and the results screen. Items, recoverable arrows and experience orbs stay on the ground for others. Worn Sophisticated Backpacks magnets and Shada collection pause while you sit. Healing, normal reward grants and commands such as `/give`, `/damage` and `/kill` still work. Protection ends when you dismount, teleport out of the seat or lose the table.
 
 ## Crafting Recipe
 
@@ -75,7 +80,7 @@ Craft the **Starlamp Card Table (`starlampcards:starlamp_card_table`)** in a cra
 - **Runtime**: Minecraft `1.20.1` + Forge `47.3.0+` (install on both client & server).
 - **Release Editions** (see [Releases](https://github.com/PixelMC-Projects/StarlampCards/releases)):
   - **Standalone (`-standalone.jar`, ~`10.8 MB`)**: Bundles the Skija `0.143.18` rendering runtime via Forge Jar-in-Jar — **zero external mod dependencies**, works out of the box without PixelMC-Hub.
-  - **Slim (`-slim.jar`, ~`300 KB`)**: Omits Skija and shares the Skija `0.143.18` runtime already bundled by **PixelMC-Hub** — ideal for modpacks that already include PixelMC-Hub, saving ~10.5 MB of duplicate download size.
+  - **Slim (`-slim.jar`, ~`450 KiB`)**: Uses the Skija `0.143.18` runtime provided by **PixelMC-Hub** to avoid downloading a second copy.
 - **Build**: Requires **JDK 17**.
 
 ```bash

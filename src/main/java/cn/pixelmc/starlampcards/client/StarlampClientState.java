@@ -2,6 +2,7 @@
 package cn.pixelmc.starlampcards.client;
 
 import cn.pixelmc.starlampcards.block.StarlampCardTableBlockEntity;
+import cn.pixelmc.starlampcards.game.StarlampMatchEngine;
 import cn.pixelmc.starlampcards.game.StarlampMatchEngine.BufferKind;
 import cn.pixelmc.starlampcards.game.StarlampMatchEngine.MatchPhase;
 import cn.pixelmc.starlampcards.game.StarlampMatchEngine.SoundCue;
@@ -21,7 +22,7 @@ public final class StarlampClientState {
     private static MatchPhase lastPhase = MatchPhase.LOBBY;
     private static BufferKind lastBufferKind = BufferKind.NONE;
     private static int lastActiveSeat = -1;
-    private static long phaseEnteredMs = 0L;
+    private static long phaseEnteredNs;
 
     private StarlampClientState() {}
 
@@ -31,7 +32,7 @@ public final class StarlampClientState {
     }
 
     public static long phaseElapsedMs() {
-        return Math.max(0L, System.currentTimeMillis() - phaseEnteredMs);
+        return Math.max(0L, (System.nanoTime() - phaseEnteredNs) / 1_000_000L);
     }
 
     public static void handleServerSync(TableSnapshot snap, boolean openScreen) {
@@ -42,25 +43,38 @@ public final class StarlampClientState {
             be.applyClientSnapshotForRender(snap);
         }
 
+        if (!openScreen
+                && mc.screen instanceof StarlampTableScreen active
+                && !active.shows(snap.tablePos())) return;
         boolean phaseChanged =
                 currentSnapshot == null
                         || !currentSnapshot.tablePos().equals(snap.tablePos())
                         || snap.phase() != lastPhase
                         || snap.bufferKind() != lastBufferKind
                         || snap.activeSeat() != lastActiveSeat
-                        || (snap.phaseTimerTicks() > 0
-                                && snap.phaseTimerTicks() == snap.phaseTotalTicks());
+                        || snap.totalRounds() != currentSnapshot.totalRounds()
+                        || snap.phaseTotalTicks() != currentSnapshot.phaseTotalTicks()
+                        || snap.phaseTimerTicks() > currentSnapshot.phaseTimerTicks();
 
         if (phaseChanged) {
             lastPhase = snap.phase();
             lastBufferKind = snap.bufferKind();
             lastActiveSeat = snap.activeSeat();
-            phaseEnteredMs = System.currentTimeMillis();
+            // A duplicate full-timer snapshot (for example a chat bubble) is not a new spin.
+            long progressTicks = Math.max(0, snap.phaseTotalTicks() - snap.phaseTimerTicks());
+            phaseEnteredNs = System.nanoTime() - progressTicks * 50_000_000L;
         }
 
         if (snap.eventSequence() != lastEventSeq) {
             lastEventSeq = snap.eventSequence();
-            playSoundCue(mc, snap.soundCue());
+            if (snap.soundCue() == SoundCue.CARD_PLAY
+                    && snap.lastActionType() == StarlampMatchEngine.ACTION_PLAY_CARD
+                    && mc.screen instanceof StarlampTableScreen screen
+                    && screen.shows(snap.tablePos())) {
+                screen.scheduleLandingSound(snap.lastActionSeat() == snap.viewerSeat());
+            } else {
+                playSoundCue(mc, snap.soundCue());
+            }
         }
 
         currentSnapshot = snap;
@@ -72,7 +86,9 @@ public final class StarlampClientState {
             return;
         }
 
-        if (openScreen && !(mc.screen instanceof StarlampTableScreen)) {
+        if (openScreen
+                && (!(mc.screen instanceof StarlampTableScreen active)
+                        || !active.shows(snap.tablePos()))) {
             mc.setScreen(new StarlampTableScreen(snap.tablePos()));
         }
     }
@@ -115,11 +131,19 @@ public final class StarlampClientState {
         playCustom(mc, StarlampRegistry.SOUND_WHEEL_TICK.get(), pitch, 0.36f);
     }
 
-    public static void playTurnYours(Minecraft mc) {
-        playCustom(mc, StarlampRegistry.SOUND_TURN_YOURS.get(), 1.0f, 0.48f);
+    public static void playDeal(Minecraft mc, float pitch) {
+        playCustom(mc, StarlampRegistry.SOUND_CARD_DRAW.get(), pitch, .27f);
     }
 
-    private static void playSoundCue(Minecraft mc, SoundCue cue) {
+    public static void playTurnYours(Minecraft mc, boolean reminder) {
+        playCustom(
+                mc,
+                StarlampRegistry.SOUND_TURN_YOURS.get(),
+                reminder ? .90f : 1f,
+                reminder ? .31f : .56f);
+    }
+
+    static void playSoundCue(Minecraft mc, SoundCue cue) {
         if (cue == null || cue == SoundCue.NONE) return;
         switch (cue) {
             case CARD_PLAY -> playCustom(mc, StarlampRegistry.SOUND_CARD_PLAY.get(), 1.0f, 0.78f);

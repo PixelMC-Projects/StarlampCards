@@ -2,6 +2,7 @@
 package cn.pixelmc.starlampcards.block;
 
 import cn.pixelmc.starlampcards.entity.StarlampSeatEntity;
+import cn.pixelmc.starlampcards.entity.StarlampSeatProtection;
 import cn.pixelmc.starlampcards.game.StarlampCard;
 import cn.pixelmc.starlampcards.game.StarlampCard.CardColor;
 import cn.pixelmc.starlampcards.game.StarlampCard.CardKind;
@@ -55,6 +56,23 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
     private final int[] clientSeatCardCount = new int[StarlampMatchEngine.MAX_SEATS];
     private int clientActiveSeat = 0;
     private int clientLastActionSeq = 0;
+    private long clientDealStartNs;
+
+    /** Only a public countdown is shared. No private hand or extra packet is needed. */
+    private void syncOpening(int ticksLeft) {
+        if (ticksLeft <= 0) {
+            clientDealStartNs = 0;
+        } else if (clientDealStartNs == 0) {
+            clientDealStartNs =
+                    System.nanoTime()
+                            - (StarlampMatchEngine.OPENING_DEAL_TICKS - ticksLeft) * 50_000_000L;
+        }
+    }
+
+    public float clientDealSeconds(long now) {
+        return clientDealStartNs == 0 ? -1f : Math.max(0f, (now - clientDealStartNs) * 1e-9f);
+    }
+
     private int clientLastActionSeat = -1;
     private int clientLastActionType = StarlampMatchEngine.ACTION_NONE;
     @Nullable private StarlampCard clientLastActionCard = null;
@@ -72,11 +90,11 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
             StarlampMatchEngine.Seat s = be.engine.seat(i);
             if (s.occupied && !s.isAi && s.playerUuid != null) {
                 ServerPlayer sp = serverLevel.getServer().getPlayerList().getPlayer(s.playerUuid);
-                if (sp == null
-                        || sp.hasDisconnected()
-                        || sp.isRemoved()
-                        || sp.level() != serverLevel) {
+                if (sp == null || sp.hasDisconnected() || !sp.isAlive() || !be.isMounted(sp)) {
                     be.engine.leaveHuman(s.playerUuid);
+                } else if (sp.getVehicle() instanceof StarlampSeatEntity seat
+                        && seat.takeFirstScreen(serverLevel.getServer().getTickCount())) {
+                    be.openScreen(sp, i);
                 }
             }
         }
@@ -90,16 +108,25 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
 
     public void handlePlayerInteract(ServerPlayer player, int preferredSeat) {
         if (!(level instanceof ServerLevel serverLevel)) return;
-        if (player instanceof FakePlayer
+        // A forced ride can bypass another mod's dismount veto and strand a passenger.
+        if (isRemoved()
+                || player.level() != serverLevel
+                || !player.isAlive()
+                || player.hasDisconnected()
+                || player.isSpectator()
+                || (player.isPassenger() && !isMounted(player))
+                || player instanceof FakePlayer
                 || !player.getUUID().equals(player.getGameProfile().getId())) {
             return;
         }
         UUID uuid = player.getUUID();
         int existing = engine.seatOfPlayer(uuid);
         if (existing >= 0) {
-            ensureSeatedEntity(serverLevel, player, existing);
-            StarlampNetwork.sendToPlayer(
-                    player, TableSnapshot.fromEngine(worldPosition, engine, existing), true);
+            if (!ensureSeatedEntity(serverLevel, player, existing)) return;
+            if (player.getVehicle() instanceof StarlampSeatEntity seat
+                    && !seat.firstScreenPending()) {
+                openScreen(player, existing);
+            }
             return;
         }
 
@@ -116,27 +143,47 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
             return;
         }
 
-        ensureSeatedEntity(serverLevel, player, assigned);
-        broadcastFullSync(serverLevel);
-        StarlampNetwork.sendToPlayer(
-                player, TableSnapshot.fromEngine(worldPosition, engine, assigned), true);
+        if (!ensureSeatedEntity(serverLevel, player, assigned)) return;
+        if (engine.consumeDirty()) broadcastFullSync(serverLevel);
     }
 
-    private void ensureSeatedEntity(ServerLevel serverLevel, ServerPlayer player, int seatIndex) {
-        if (player.getVehicle() instanceof StarlampSeatEntity existingSeat
-                && existingSeat.getTablePos().equals(worldPosition)
-                && existingSeat.getSeatIndex() == seatIndex) {
-            return;
-        }
+    private void openScreen(ServerPlayer player, int seat) {
+        StarlampNetwork.sendToPlayer(
+                player, TableSnapshot.fromEngine(worldPosition, engine, seat), true);
+    }
+
+    public boolean ownsSeat(UUID player, int seatIndex) {
+        return seatIndex >= 0
+                && seatIndex < StarlampMatchEngine.MAX_SEATS
+                && engine.seatOfPlayer(player) == seatIndex;
+    }
+
+    private boolean isMounted(ServerPlayer player) {
+        return player.getVehicle() instanceof StarlampSeatEntity seat && seat.holds(player, this);
+    }
+
+    private boolean ensureSeatedEntity(
+            ServerLevel serverLevel, ServerPlayer player, int seatIndex) {
+        if (isMounted(player)) return true;
         StarlampSeatEntity seatEntity =
                 StarlampSeatEntity.createAtSeat(serverLevel, worldPosition, seatIndex);
-        serverLevel.addFreshEntity(seatEntity);
-        player.startRiding(seatEntity, true);
+        // Other mods may veto spawning a vehicle or mounting it. Roll back the reservation
+        // without opening the screen or affecting an unrelated ride.
+        if (serverLevel.addFreshEntity(seatEntity) && player.startRiding(seatEntity, true)) {
+            seatEntity.bind(this);
+        }
+        if (!seatEntity.holds(player, this)) {
+            seatEntity.discard();
+            if (ownsSeat(player.getUUID(), seatIndex)) handlePlayerStandUp(player.getUUID());
+            return false;
+        }
+        StarlampSeatProtection.dropExistingTargets(player);
         float yaw = StarlampSeatEntity.seatFacingYaw(seatIndex);
         player.setYRot(yaw);
         player.setYBodyRot(yaw);
         player.setYHeadRot(yaw);
         player.setXRot(35.0f);
+        return true;
     }
 
     public void handlePlayerStandUp(UUID playerUuid) {
@@ -148,7 +195,7 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
     public void handleClientAction(ServerPlayer player, ActionType action, int arg0, String text) {
         if (!(level instanceof ServerLevel serverLevel)) return;
         int seat = engine.seatOfPlayer(player.getUUID());
-        if (seat < 0) return;
+        if (seat < 0 || !isMounted(player)) return;
 
         switch (action) {
             case ADD_AI -> engine.addAiAtSeat(seat, arg0);
@@ -174,13 +221,7 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
             case SEND_BUBBLE -> engine.sendQuickBubble(seat, text);
             case CONFIRM_BUFFER -> engine.confirmPendingBuffer(seat);
             case REMATCH -> engine.startMatch(seat);
-            case LEAVE_TABLE -> {
-                if (player.getVehicle() instanceof StarlampSeatEntity) {
-                    player.stopRiding();
-                } else {
-                    engine.leaveHuman(player.getUUID());
-                }
-            }
+            case LEAVE_TABLE -> player.stopRiding();
         }
         handleCompletedMatchIfAny(serverLevel);
         if (engine.consumeDirty()) {
@@ -207,7 +248,7 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
             StarlampMatchEngine.Seat s = engine.seat(i);
             if (s.occupied && !s.isAi && s.playerUuid != null) {
                 ServerPlayer sp = serverLevel.getServer().getPlayerList().getPlayer(s.playerUuid);
-                if (sp != null && sp.getVehicle() instanceof StarlampSeatEntity) {
+                if (sp != null && isMounted(sp)) {
                     sp.stopRiding();
                 }
             }
@@ -221,7 +262,10 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
             StarlampMatchEngine.Seat s = engine.seat(i);
             if (s.occupied && !s.isAi && s.playerUuid != null) {
                 ServerPlayer sp = serverLevel.getServer().getPlayerList().getPlayer(s.playerUuid);
-                if (sp != null) {
+                if (sp != null
+                        && sp.getVehicle() instanceof StarlampSeatEntity seat
+                        && !seat.firstScreenPending()
+                        && seat.holds(sp, this)) {
                     StarlampNetwork.sendToPlayer(
                             sp, TableSnapshot.fromEngine(worldPosition, engine, i), false);
                 }
@@ -299,6 +343,14 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
 
     public void applyClientSnapshotForRender(TableSnapshot snap) {
         this.clientPhase = snap.phase();
+        syncOpening(
+                StarlampMatchEngine.openingDeal(
+                                snap.phase(),
+                                snap.bufferKind(),
+                                snap.totalRounds(),
+                                snap.phaseTotalTicks())
+                        ? snap.phaseTimerTicks()
+                        : 0);
         this.clientTopDiscard = snap.topDiscard();
         this.clientTopWildColor = snap.topWildDisplayColor();
         this.clientDiscardCount = snap.totalRounds();
@@ -327,6 +379,13 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
     public CompoundTag getUpdateTag() {
         CompoundTag tag = new CompoundTag();
         tag.putInt("Phase", engine.phase().ordinal());
+        if (StarlampMatchEngine.openingDeal(
+                engine.phase(),
+                engine.bufferKind(),
+                engine.totalRounds(),
+                engine.phaseTotalTicks())) {
+            tag.putInt("DealLeft", engine.phaseTimerTicks());
+        }
         tag.putInt("Rounds", engine.totalRounds());
         tag.putInt("ActiveSeat", engine.activeSeat());
         StarlampCard top = engine.topDiscard();
@@ -370,6 +429,7 @@ public final class StarlampCardTableBlockEntity extends BlockEntity {
 
     @Override
     public void handleUpdateTag(CompoundTag tag) {
+        syncOpening(tag.getInt("DealLeft"));
         int phaseOrd = tag.getInt("Phase");
         MatchPhase[] phases = MatchPhase.values();
         this.clientPhase =

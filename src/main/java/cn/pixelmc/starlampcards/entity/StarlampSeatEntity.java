@@ -46,6 +46,53 @@ public final class StarlampSeatEntity extends Entity {
     private static final EntityDataAccessor<Integer> DATA_SEAT_INDEX =
             SynchedEntityData.defineId(StarlampSeatEntity.class, EntityDataSerializers.INT);
 
+    // Runtime link only. A seat loaded from NBT, or one created without a successful mount,
+    // must never confer protection or evict somebody from a new game at the same position.
+    private StarlampCardTableBlockEntity table;
+    private Vec3 anchor;
+    private boolean firstScreenPending;
+    private int mountTick;
+
+    public boolean firstScreenPending() {
+        return firstScreenPending;
+    }
+
+    // The vanilla tracker sends passengers before block entities tick. Wait for that pass
+    // so even clients which immediately close unmounted tables receive messages in order.
+    public boolean takeFirstScreen(int serverTick) {
+        if (!firstScreenPending || serverTick == mountTick) return false;
+        firstScreenPending = false;
+        return true;
+    }
+
+    public void bind(StarlampCardTableBlockEntity table) {
+        this.table = table;
+        mountTick = level().getServer().getTickCount();
+        firstScreenPending = true;
+        this.anchor = seatWorldPos(table.getBlockPos(), getSeatIndex());
+    }
+
+    public boolean holds(ServerPlayer player, StarlampCardTableBlockEntity expected) {
+        return table != null
+                && table == expected
+                && !table.isRemoved()
+                && table.getLevel() == level()
+                && player.level() == level()
+                && isAddedToWorld()
+                && !isRemoved()
+                && !player.isRemoved()
+                && !player.hasDisconnected()
+                && player.getVehicle() == this
+                && position().distanceToSqr(anchor) < 0.01
+                && hasPassenger(player)
+                && table.getBlockPos().equals(getTablePos())
+                && table.ownsSeat(player.getUUID(), getSeatIndex());
+    }
+
+    public boolean holds(ServerPlayer player) {
+        return holds(player, table);
+    }
+
     public StarlampSeatEntity(EntityType<? extends StarlampSeatEntity> type, Level level) {
         super(type, level);
         this.noPhysics = true;
@@ -124,9 +171,7 @@ public final class StarlampSeatEntity extends Entity {
     public void tick() {
         super.tick();
         if (!level().isClientSide) {
-            if (getPassengers().isEmpty()
-                    || !(level().getBlockEntity(getTablePos())
-                            instanceof StarlampCardTableBlockEntity)) {
+            if (!(getFirstPassenger() instanceof ServerPlayer player) || !holds(player)) {
                 discard();
             }
         }
@@ -141,10 +186,13 @@ public final class StarlampSeatEntity extends Entity {
     protected void removePassenger(Entity passenger) {
         super.removePassenger(passenger);
         if (!level().isClientSide) {
-            if (passenger instanceof ServerPlayer sp
-                    && level().getBlockEntity(getTablePos())
-                            instanceof StarlampCardTableBlockEntity be) {
-                be.handlePlayerStandUp(sp.getUUID());
+            StarlampCardTableBlockEntity previous = table;
+            table = null;
+            if (previous != null
+                    && !previous.isRemoved()
+                    && passenger instanceof ServerPlayer sp
+                    && previous.ownsSeat(sp.getUUID(), getSeatIndex())) {
+                previous.handlePlayerStandUp(sp.getUUID());
             }
             discard();
         }

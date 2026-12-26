@@ -21,6 +21,7 @@ minecraft {
         configureEach {
             workingDirectory project.file(project.findProperty('runDir') ?: 'run')
             property 'forge.logging.console.level', 'info'
+            args '--mixin', 'starlampcards.mixins.json'
             mods { starlampcards { source sourceSets.main } }
         }
         client {
@@ -84,11 +85,13 @@ tasks.named('processResources', ProcessResources).configure {
 }
 tasks.named('jar', Jar).configure {
     archiveClassifier = 'slim'
-    manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version)
+    manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version,
+            'MixinConfigs': 'starlampcards.mixins.json')
 }
 tasks.named('jarJar', Jar).configure {
     archiveClassifier = 'standalone'
-    manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version)
+    manifest.attributes('Implementation-Title': 'StarlampCards', 'Implementation-Version': project.version,
+            'MixinConfigs': 'starlampcards.mixins.json')
 }
 reobf { jarJar {} }
 tasks.named('build') { dependsOn 'reobfJar', 'reobfJarJar' }

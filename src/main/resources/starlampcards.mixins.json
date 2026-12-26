@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "cn.pixelmc.starlampcards.mixin",
+  "plugin": "cn.pixelmc.starlampcards.mixin.StarlampMixinPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    "PlayerSeatMixin",
+    "SeatedHealthMixin",
+    "AttackMemoryMixin",
+    "BackpackMagnetMixin",
+    "CleaverCollectionMixin"
+  ],
+  "client": ["MiniHudOverlayMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
